@@ -26,20 +26,17 @@ class PriceRepository(private val context: Context) {
 
         existingMap.forEach { (k, v) -> mergedMap[k] = v }
 
+        // 1. Запрос Яндекс Маркета
         val ymDeferred = async {
             if (prefs.ymApiKey.isNotEmpty() && prefs.ymBusinessId.isNotEmpty()) {
                 runCatching {
                     val api = ApiFactory.createYmApi(prefs.ymApiKey)
-                    val offers = api.getOffers(prefs.ymBusinessId, YmOfferRequest()).result?.offerMappings ?: emptyList()
-                    val ids = offers.mapNotNull { it.offer?.offerId }
-                    val recs = if (ids.isNotEmpty()) {
-                        api.getRecommendations(prefs.ymBusinessId, YmRecRequest(ids)).result?.offers?.associateBy { it.offerId } ?: emptyMap()
-                    } else emptyMap()
-                    Pair(offers, recs)
+                    api.getOffers(prefs.ymBusinessId, YmOfferRequest()).result?.offerMappings ?: emptyList()
                 }.getOrNull()
             } else null
         }
 
+        // 2. Запрос Ozon
         val ozonDeferred = async {
             if (prefs.ozonClientId.isNotEmpty() && prefs.ozonApiKey.isNotEmpty()) {
                 runCatching {
@@ -48,6 +45,7 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
+        // 3. Запрос Wildberries
         val wbDeferred = async {
             if (prefs.wbToken.isNotEmpty()) {
                 runCatching {
@@ -56,34 +54,34 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        ymDeferred.await()?.let { (offers, recs) ->
-            offers.mapNotNull { it.offer }.forEach { offer ->
-                val code = offer.offerId
-                val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
-                val basePrice = offer.basicPrice?.value
-                val buyerPrice = recs[code]?.cofinancePrice?.value ?: basePrice
-                mergedMap[code] = current.copy(
-                    name = offer.name ?: current.name,
-                    ymPrice = basePrice,
-                    ymBuyerPrice = buyerPrice
-                )
-            }
-        }
-
-        ozonDeferred.await()?.forEach { item ->
-            val code = item.offer_id
-            val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
-            val basePrice = item.price?.price?.toDoubleOrNull()
-            val buyerPrice = item.price?.retail_price?.toDoubleOrNull()
-                ?: item.price?.marketing_seller_price?.toDoubleOrNull()
-                ?: basePrice
+        // Склейка данных ЯМ
+        ymDeferred.await()?.mapNotNull { it.offer }?.forEach { offer ->
+            val code = offer.offerId
+            val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
+            val basePrice = offer.basicPrice?.value
             mergedMap[code] = current.copy(
-                ozonProductId = item.product_id,
-                ozonPrice = basePrice,
-                ozonBuyerPrice = buyerPrice
+                name = offer.name ?: current.name,
+                ymPrice = basePrice,
+                ymBuyerPrice = basePrice
             )
         }
 
+        // Склейка данных Ozon (игнорируем нулевые значения)
+        ozonDeferred.await()?.forEach { item ->
+            val code = item.offer_id
+            val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
+            val basePrice = item.price?.price?.toDoubleOrNull()?.takeIf { it > 0 }
+            val sellerActionPrice = item.price?.marketing_seller_price?.toDoubleOrNull()?.takeIf { it > 0 }
+                ?: basePrice
+
+            mergedMap[code] = current.copy(
+                ozonProductId = item.product_id,
+                ozonPrice = basePrice,
+                ozonBuyerPrice = sellerActionPrice
+            )
+        }
+
+        // Склейка данных WB
         wbDeferred.await()?.forEach { good ->
             val code = good.vendorCode
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)

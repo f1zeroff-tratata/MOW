@@ -17,12 +17,6 @@ data class YmOffer(
 )
 data class YmBasicPrice(val value: Double?, val discountBase: Double?)
 
-data class YmRecRequest(val offerIds: List<String>)
-data class YmRecResponse(val result: YmRecResult?)
-data class YmRecResult(val offers: List<YmRecOffer>?)
-data class YmRecOffer(val offerId: String, val cofinancePrice: YmPriceVal?)
-data class YmPriceVal(val value: Double?)
-
 data class YmPriceUpdateRequest(val offers: List<YmOfferPriceUpdate>)
 data class YmOfferPriceUpdate(val offerId: String, val price: YmPriceInput)
 data class YmPriceInput(val value: Double, val currencyId: String = "RUR")
@@ -40,8 +34,9 @@ data class OzonPriceItem(
     val price: OzonPriceDetails?
 )
 data class OzonPriceDetails(
-    val price: String?,
-    val marketing_seller_price: String?,
+    val price: String?,                  // Базовая цена продавца
+    val marketing_seller_price: String?, // Цена с учетом акций и скидок продавца
+    val min_price: String?,              // Минимальная цена после автоприменения акций
     val retail_price: String?
 )
 
@@ -74,9 +69,6 @@ data class WbPriceUploadItem(val nmID: Long, val price: Int, val discount: Int =
 interface YandexMarketApi {
     @POST("v2/businesses/{businessId}/offer-mappings")
     suspend fun getOffers(@Path("businessId") businessId: String, @Body body: YmOfferRequest): YmOfferResponse
-
-    @POST("v2/businesses/{businessId}/offers/recommendations")
-    suspend fun getRecommendations(@Path("businessId") businessId: String, @Body body: YmRecRequest): YmRecResponse
 
     @POST("v2/businesses/{businessId}/offer-prices/updates")
     suspend fun updatePrices(@Path("businessId") businessId: String, @Body body: YmPriceUpdateRequest)
