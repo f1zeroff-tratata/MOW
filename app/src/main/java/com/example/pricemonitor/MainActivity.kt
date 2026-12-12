@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -40,10 +41,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Запрос разрешения на уведомления (Android 13+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        // Запуск фоновой проверки каждые 30 минут
         val workRequest = PeriodicWorkRequestBuilder<PriceCheckWorker>(30, TimeUnit.MINUTES).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "mp_price_monitor",
@@ -92,6 +95,7 @@ fun AppNavigation() {
     }
 }
 
+// ================= ЭКРАН 1: СПИСОК ТОВАРОВ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductListScreen(
@@ -112,7 +116,7 @@ fun ProductListScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("MOWprices — Контроль цен") },
+                title = { Text("Контроль цен МП") },
                 actions = {
                     IconButton(onClick = {
                         scope.launch {
@@ -148,8 +152,8 @@ fun ProductListScreen(
             )
 
             if (filteredProducts.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                    Text("Нет товаров. Нажмите на шестеренку вверху, введите API-ключи и нажмите обновить.")
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Нет товаров. Настройте ключи API и нажмите обновить.")
                 }
             } else {
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
@@ -170,7 +174,12 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text(text = item.name, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(
+                text = item.name,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(text = "Арт: ${item.vendorCode}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -208,6 +217,7 @@ fun PriceRow(mpName: String, basePrice: Double?, buyerPrice: Double?, threshold:
     }
 }
 
+// ================= ЭКРАН 2: КАРТОЧКА ТОВАРА И ИЗМЕНЕНИЕ ЦЕН =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: () -> Unit) {
@@ -224,7 +234,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
             TopAppBar(
                 title = { Text("Редактирование цен") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад") }
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }
             )
         }
@@ -239,6 +249,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
             Text(product.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Артикул: ${product.vendorCode}", color = Color.Gray)
 
+            // Блок Яндекс Маркет
             MarketplaceEditBlock(
                 title = "Яндекс Маркет (для пок: ${product.ymBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = ymInput,
@@ -254,6 +265,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 }
             )
 
+            // Блок Ozon
             MarketplaceEditBlock(
                 title = "Ozon (для пок: ${product.ozonBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = ozonInput,
@@ -270,6 +282,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 }
             )
 
+            // Блок Wildberries
             MarketplaceEditBlock(
                 title = "Wildberries (для пок: ${product.wbBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = wbInput,
@@ -286,8 +299,9 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 }
             )
 
-            HorizontalDivider()
+            Divider()
 
+            // Порог уведомлений
             Text("Контроль снижения цены площадкой", fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = thresholdInput,
@@ -337,6 +351,7 @@ fun MarketplaceEditBlock(
     }
 }
 
+// ================= ЭКРАН 3: НАСТРОЙКИ API КЛЮЧЕЙ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
@@ -354,7 +369,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Настройки API ключей") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад") }
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }
             )
         }
@@ -370,12 +385,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             OutlinedTextField(value = ymBiz, onValueChange = { ymBiz = it }, label = { Text("Business ID") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = ymKey, onValueChange = { ymKey = it }, label = { Text("Api-Key") }, modifier = Modifier.fillMaxWidth())
 
-            HorizontalDivider()
+            Divider()
             Text("Ozon Seller", fontWeight = FontWeight.Bold)
             OutlinedTextField(value = ozonId, onValueChange = { ozonId = it }, label = { Text("Client-Id") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = ozonKey, onValueChange = { ozonKey = it }, label = { Text("Api-Key") }, modifier = Modifier.fillMaxWidth())
 
-            HorizontalDivider()
+            Divider()
             Text("Wildberries", fontWeight = FontWeight.Bold)
             OutlinedTextField(value = wbToken, onValueChange = { wbToken = it }, label = { Text("Токен (категория Цены и скидки)") }, modifier = Modifier.fillMaxWidth())
 

@@ -29,28 +29,23 @@ class PriceRepository(private val context: Context) {
         // 1. Запрос Яндекс Маркета
         val ymDeferred = async {
             if (prefs.ymApiKey.isNotEmpty() && prefs.ymBusinessId.isNotEmpty()) {
-                runCatching {
-                    val api = ApiFactory.createYmApi(prefs.ymApiKey)
-                    api.getOffers(prefs.ymBusinessId, YmOfferRequest()).result?.offerMappings ?: emptyList()
-                }.getOrNull()
+                val api = ApiFactory.createYmApi(prefs.ymApiKey)
+                api.getOffers(prefs.ymBusinessId, YmOfferRequest()).result?.offerMappings ?: emptyList()
             } else null
         }
 
-        // 2. Запрос Ozon
+        // 2. Запрос Ozon (с обязательным cursor = "")
         val ozonDeferred = async {
             if (prefs.ozonClientId.isNotEmpty() && prefs.ozonApiKey.isNotEmpty()) {
-                runCatching {
-                    ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey).getPrices(OzonPriceRequest()).items ?: emptyList()
-                }.getOrNull()
+                val resp = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey).getPrices(OzonPriceRequest())
+                resp.items ?: resp.result?.items ?: emptyList()
             } else null
         }
 
         // 3. Запрос Wildberries
         val wbDeferred = async {
             if (prefs.wbToken.isNotEmpty()) {
-                runCatching {
-                    ApiFactory.createWbApi(prefs.wbToken).getGoods().data?.listGoods ?: emptyList()
-                }.getOrNull()
+                ApiFactory.createWbApi(prefs.wbToken).getGoods().data?.listGoods ?: emptyList()
             } else null
         }
 
@@ -66,13 +61,13 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon: берем реальную цену продажи (marketing_seller_price) вместо базовой до скидок
+        // Склейка данных Ozon: берем реальную цену продажи (marketing_seller_price)
         ozonDeferred.await()?.forEach { item ->
             val code = item.offer_id
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
-            val oldBasePrice = item.price?.price?.toDoubleOrNull()?.takeIf { it > 0 }
-            val actualSellerPrice = item.price?.marketing_seller_price?.toDoubleOrNull()?.takeIf { it > 0 }
-                ?: oldBasePrice
+            val basePrice = item.price?.price?.takeIf { it > 0 }
+            val actualSellerPrice = item.price?.marketing_seller_price?.takeIf { it > 0 }
+                ?: basePrice
 
             mergedMap[code] = current.copy(
                 ozonProductId = item.product_id,
