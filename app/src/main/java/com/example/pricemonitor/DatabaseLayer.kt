@@ -11,13 +11,14 @@ data class UnifiedProduct(
     val ymPrice: Double? = null,
     val ymBuyerPrice: Double? = null,
     val ozonProductId: Long? = null,
+    val ozonSku: Long? = null,
     val ozonPrice: Double? = null,
     val ozonBuyerPrice: Double? = null,
-    val ozonRawJson: String? = null,
     val wbNmId: Long? = null,
     val wbPrice: Double? = null,
     val wbBuyerPrice: Double? = null,
-    val minBuyerPriceThreshold: Double? = null
+    val minBuyerPriceThreshold: Double? = null,
+    val ozonRawDebug: String? = null
 )
 
 @Dao
@@ -38,7 +39,7 @@ interface ProductDao {
     suspend fun updateProduct(product: UnifiedProduct)
 }
 
-@Database(entities = [UnifiedProduct::class], version = 2, exportSchema = false)
+@Database(entities = [UnifiedProduct::class], version = 3, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
 

@@ -1,6 +1,6 @@
 package com.example.pricemonitor
 
-import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -22,7 +22,7 @@ data class YmPriceUpdateRequest(val offers: List<YmOfferPriceUpdate>)
 data class YmOfferPriceUpdate(val offerId: String, val price: YmPriceInput)
 data class YmPriceInput(val value: Double, val currencyId: String = "RUR")
 
-// ================= DTO МОДЕЛИ: OZON (v5 с сохранением сырого JSON) =================
+// ================= DTO МОДЕЛИ: OZON SELLER API =================
 data class OzonPriceRequest(
     val cursor: String = "",
     val filter: OzonFilter = OzonFilter(),
@@ -30,18 +30,21 @@ data class OzonPriceRequest(
 )
 data class OzonFilter(val visibility: String = "ALL")
 data class OzonPriceResponse(
-    val items: List<OzonPriceItem>?,
+    val items: List<JsonObject>?,
     val result: OzonPriceResultWrapper?
 )
-data class OzonPriceResultWrapper(val items: List<OzonPriceItem>?)
+data class OzonPriceResultWrapper(val items: List<JsonObject>?)
 
-data class OzonPriceItem(
-    val product_id: Long,
-    val offer_id: String,
-    val price: JsonElement?,
-    val commissions: JsonElement?,
-    val price_indexes: JsonElement?
+data class OzonInfoListRequest(val offer_id: List<String>)
+data class OzonInfoListResponse(val items: List<OzonProductInfoItem>?, val result: OzonInfoListWrapper?)
+data class OzonInfoListWrapper(val items: List<OzonProductInfoItem>?)
+data class OzonProductInfoItem(
+    val id: Long?,
+    val offer_id: String?,
+    val sku: Long?,
+    val sources: List<OzonSourceItem>?
 )
+data class OzonSourceItem(val sku: Long?)
 
 data class OzonPriceUpdateRequest(val prices: List<OzonPriceUpdateItem>)
 data class OzonPriceUpdateItem(
@@ -81,8 +84,16 @@ interface OzonApi {
     @POST("v5/product/info/prices")
     suspend fun getPrices(@Body body: OzonPriceRequest): OzonPriceResponse
 
+    @POST("v3/product/info/list")
+    suspend fun getProductInfoList(@Body body: OzonInfoListRequest): OzonInfoListResponse
+
     @POST("v1/product/import/prices")
     suspend fun updatePrices(@Body body: OzonPriceUpdateRequest)
+}
+
+interface OzonPublicApi {
+    @GET("api/entrypoint-api.bx/page/json/v2")
+    suspend fun getProductPage(@Query("url") url: String): JsonObject
 }
 
 interface WildberriesApi {
@@ -122,6 +133,22 @@ object ApiFactory {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(OzonApi::class.java)
+    }
+
+    fun createOzonPublicApi(): OzonPublicApi {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .addHeader("Accept", "application/json")
+                .build()
+            chain.proceed(req)
+        }.build()
+        return Retrofit.Builder()
+            .baseUrl("https://www.ozon.ru/")
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(OzonPublicApi::class.java)
     }
 
     fun createWbApi(token: String): WildberriesApi {

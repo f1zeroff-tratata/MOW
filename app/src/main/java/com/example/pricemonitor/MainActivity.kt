@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,10 +27,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.NavHost
@@ -41,16 +43,21 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-val BrandBlue = Color(0xFF0066CC)
-val LightBg = Color(0xFFF3F6FA)
-
-val BrandColorScheme = lightColorScheme(
+val BrandBlue = Color(0xFF0A66C2)
+val AppColors = lightColorScheme(
     primary = BrandBlue,
     onPrimary = Color.White,
-    background = LightBg,
+    background = Color(0xFFF3F6FA),
     surface = Color.White,
-    surfaceVariant = Color(0xFFE9EFF6),
-    onSurface = Color(0xFF1A1C1E)
+    surfaceVariant = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF14181F)
+)
+
+val AppTypography = Typography(
+    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 20.sp),
+    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
+    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp),
+    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 12.sp)
 )
 
 class MainActivity : ComponentActivity() {
@@ -69,7 +76,7 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            MaterialTheme(colorScheme = BrandColorScheme) {
+            MaterialTheme(colorScheme = AppColors, typography = AppTypography) {
                 AppNavigation()
             }
         }
@@ -109,6 +116,7 @@ fun AppNavigation() {
     }
 }
 
+// ================= ЭКРАН 1: СПИСОК ТОВАРОВ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductListScreen(
@@ -127,14 +135,15 @@ fun ProductListScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("БАНЕР24 — Цены МП", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = BrandBlue,
                     titleContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
+                title = { Text("БАНЕР24 • Цены МП", style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     IconButton(onClick = {
                         scope.launch {
@@ -158,13 +167,14 @@ fun ProductListScreen(
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize().background(LightBg)) {
-            if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandBlue)
 
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 label = { Text("Поиск по артикулу или названию") },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 singleLine = true
             )
@@ -189,29 +199,36 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
     val threshold = item.minBuyerPriceThreshold
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = item.name,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2
             )
-            Text(text = "Арт: ${item.vendorCode}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Арт: ${item.vendorCode}" + (item.ozonSku?.let { " • SKU: $it" } ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF6B7280),
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
 
-            PriceRow("Я.Маркет", item.ymPrice, item.ymBuyerPrice, threshold)
-            PriceRow("Ozon", item.ozonPrice, item.ozonBuyerPrice, threshold)
-            PriceRow("Wildberries", item.wbPrice, item.wbBuyerPrice, threshold)
+            PriceLogoRow(R.drawable.ic_logo_ym, "Я.Маркет", item.ymPrice, item.ymBuyerPrice, threshold)
+            Spacer(modifier = Modifier.height(6.dp))
+            PriceLogoRow(R.drawable.ic_logo_ozon, "Ozon", item.ozonPrice, item.ozonBuyerPrice, threshold)
+            Spacer(modifier = Modifier.height(6.dp))
+            PriceLogoRow(R.drawable.ic_logo_wb, "Wildberries", item.wbPrice, item.wbBuyerPrice, threshold)
 
             if (threshold != null) {
                 Text(
                     text = "Порог уведомления: ${threshold.toInt()} ₽",
                     style = MaterialTheme.typography.labelSmall,
                     color = BrandBlue,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
         }
@@ -219,23 +236,30 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
 }
 
 @Composable
-fun PriceRow(mpName: String, basePrice: Double?, buyerPrice: Double?, threshold: Double?) {
+fun PriceLogoRow(logoResId: Int, desc: String, basePrice: Double?, buyerPrice: Double?, threshold: Double?) {
     val isAlert = threshold != null && buyerPrice != null && buyerPrice < threshold
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = mpName, style = MaterialTheme.typography.bodyMedium)
+        Image(
+            painter = painterResource(id = logoResId),
+            contentDescription = desc,
+            modifier = Modifier.height(22.dp)
+        )
         val baseStr = basePrice?.toInt()?.let { "$it ₽" } ?: "—"
         val buyerStr = buyerPrice?.toInt()?.let { "(пок: $it ₽)" } ?: ""
         Text(
             text = "$baseStr $buyerStr",
-            fontWeight = if (isAlert) FontWeight.Bold else FontWeight.Normal,
-            color = if (isAlert) Color.Red else Color.Unspecified
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (isAlert) FontWeight.Bold else FontWeight.Medium,
+            color = if (isAlert) Color(0xFFD32F2F) else Color(0xFF1F2937)
         )
     }
 }
 
+// ================= ЭКРАН 2: КАРТОЧКА ТОВАРА И ИЗМЕНЕНИЕ ЦЕН =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: () -> Unit) {
@@ -250,12 +274,12 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Редактирование цен") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = BrandBlue,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 ),
+                title = { Text("Редактирование цен") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }
@@ -269,7 +293,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(product.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(product.name, style = MaterialTheme.typography.titleMedium)
             Text("Артикул: ${product.vendorCode}", color = Color.Gray)
 
             MarketplaceEditBlock(
@@ -341,20 +365,19 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 Text("Сохранить порог уведомления")
             }
 
-            if (!product.ozonRawJson.isNullOrEmpty()) {
+            if (!product.ozonRawDebug.isNullOrEmpty()) {
                 Divider()
-                Text("Диагностика: сырой ответ Ozon API", fontWeight = FontWeight.Bold, color = Color.Gray)
-                Surface(
-                    color = Color(0xFF1E1E1E),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Text("Диагностика Ozon (SKU и API):", fontWeight = FontWeight.Bold, color = BrandBlue)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1E1E1E), shape = RoundedCornerShape(8.dp))
+                        .padding(12.dp)
                 ) {
                     Text(
-                        text = product.ozonRawJson,
-                        color = Color(0xFF9CDCFE),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(10.dp)
+                        text = product.ozonRawDebug,
+                        color = Color(0xFF4AF626),
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -388,6 +411,7 @@ fun MarketplaceEditBlock(
     }
 }
 
+// ================= ЭКРАН 3: НАСТРОЙКИ API КЛЮЧЕЙ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
@@ -403,12 +427,12 @@ fun SettingsScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Настройки API ключей") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = BrandBlue,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 ),
+                title = { Text("Настройки API ключей") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }
