@@ -29,7 +29,6 @@ class PriceRepository(private val context: Context) {
 
         existingMap.forEach { (k, v) -> mergedMap[k] = v }
 
-        // 1. Запрос Яндекс Маркета
         val ymDeferred = async {
             if (prefs.ymApiKey.isNotEmpty() && prefs.ymBusinessId.isNotEmpty()) {
                 val api = ApiFactory.createYmApi(prefs.ymApiKey)
@@ -37,7 +36,6 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        // 2. Запрос Ozon (Цены + SKU)
         val ozonDeferred = async {
             if (prefs.ozonClientId.isNotEmpty() && prefs.ozonApiKey.isNotEmpty()) {
                 val api = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey)
@@ -62,14 +60,12 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        // 3. Запрос Wildberries
         val wbDeferred = async {
             if (prefs.wbToken.isNotEmpty()) {
                 ApiFactory.createWbApi(prefs.wbToken).getGoods().data?.listGoods ?: emptyList()
             } else null
         }
 
-        // Склейка данных ЯМ
         ymDeferred.await()?.mapNotNull { it.offer }?.forEach { offer ->
             val code = offer.offerId
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
@@ -81,7 +77,6 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon + Попытка получения витринной цены по SKU
         ozonDeferred.await()?.let { (rawItems, skuMap) ->
             val publicApi = ApiFactory.createOzonPublicApi()
             rawItems.forEach { rawObj ->
@@ -95,21 +90,23 @@ class PriceRepository(private val context: Context) {
                 val sku = skuMap[code]
                 var storefrontSitePrice: Double? = null
                 var storefrontCardPrice: Double? = null
-                var publicDebugStatus = "SKU: ${sku ?: "не найден"}"
+                var publicDebugStatus = "SKU: " + (sku?.toString() ?: "не найден")
 
                 if (sku != null) {
                     runCatching {
-                        delay(150) // Небольшая пауза между запросами к витрине
+                        delay(150)
                         val pageJson = publicApi.getProductPage("/product/$sku/")
                         val rawStr = pageJson.toString()
-                        val cardMatch = Regex(""cardPrice":"([0-9\s\u00A0]+)").find(rawStr)
-                        val regularMatch = Regex(""price":"([0-9\s\u00A0]+)").find(rawStr)
+                        val cardMatch = Regex("\"cardPrice\":\"([0-9\\s\\u00A0]+)").find(rawStr)
+                        val regularMatch = Regex("\"price\":\"([0-9\\s\\u00A0]+)").find(rawStr)
 
                         storefrontCardPrice = cardMatch?.groupValues?.get(1)?.replace(Regex("[^0-9]"), "")?.toDoubleOrNull()
                         storefrontSitePrice = regularMatch?.groupValues?.get(1)?.replace(Regex("[^0-9]"), "")?.toDoubleOrNull()
-                        publicDebugStatus = "SKU: $sku | Сайт: ${storefrontSitePrice ?: "—"} | OzonКарта: ${storefrontCardPrice ?: "—"}"
-                    }.onFailure {
-                        publicDebugStatus = "SKU: $sku | Витрина недоступна (${it.message})"
+                        val siteStr = storefrontSitePrice?.toInt()?.toString() ?: "—"
+                        val cardStr = storefrontCardPrice?.toInt()?.toString() ?: "—"
+                        publicDebugStatus = "SKU: $sku | Сайт: $siteStr | OzonКарта: $cardStr"
+                    }.onFailure { err ->
+                        publicDebugStatus = "SKU: $sku | Витрина недоступна (" + (err.message ?: "ошибка") + ")"
                     }
                 }
 
@@ -119,14 +116,11 @@ class PriceRepository(private val context: Context) {
                     ozonSku = sku,
                     ozonPrice = storefrontSitePrice ?: sellerBase,
                     ozonBuyerPrice = storefrontCardPrice ?: storefrontSitePrice ?: sellerBase,
-                    ozonRawDebug = "$publicDebugStatus
-
-${prettyGson.toJson(rawObj)}"
+                    ozonRawDebug = publicDebugStatus + "\n\n" + prettyGson.toJson(rawObj)
                 )
             }
         }
 
-        // Склейка данных WB
         wbDeferred.await()?.forEach { good ->
             val code = good.vendorCode
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
@@ -209,15 +203,15 @@ class PriceCheckWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 val threshold = product.minBuyerPriceThreshold ?: return@forEachIndexed
                 val drops = mutableListOf<String>()
 
-                if ((product.ymBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("ЯМ: ${product.ymBuyerPrice?.toInt()}₽")
-                if ((product.ozonBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("Ozon: ${product.ozonBuyerPrice?.toInt()}₽")
-                if ((product.wbBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("WB: ${product.wbBuyerPrice?.toInt()}₽")
+                if ((product.ymBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("ЯМ: " + product.ymBuyerPrice?.toInt() + "₽")
+                if ((product.ozonBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("Ozon: " + product.ozonBuyerPrice?.toInt() + "₽")
+                if ((product.wbBuyerPrice ?: Double.MAX_VALUE) < threshold) drops.add("WB: " + product.wbBuyerPrice?.toInt() + "₽")
 
                 if (drops.isNotEmpty()) {
                     NotificationHelper.showPriceAlert(
                         applicationContext,
                         index + 100,
-                        "Цена ниже порога (${threshold.toInt()}₽): ${product.name}",
+                        "Цена ниже порога (" + threshold.toInt() + "₽): " + product.name,
                         drops.joinToString(" | ")
                     )
                 }
