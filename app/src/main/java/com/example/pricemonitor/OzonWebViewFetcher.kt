@@ -9,7 +9,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -60,26 +59,26 @@ object OzonWebViewFetcher {
                             if (isFinished) return
                             val jsCode = """
                                 (function() {
-                                    var bodyText = document.body ? document.body.innerText : "";
-                                    if (!bodyText || bodyText.length < 150) return JSON.stringify({status: "loading"});
+                                    var bodyText = document.body ? document.body.innerText : '';
+                                    if (!bodyText || bodyText.length < 150) return JSON.stringify({status: 'loading'});
                                     
                                     var cardPrice = null;
                                     var sitePrice = null;
                                     
                                     var mCard = bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*(?:c|с)\s*Ozon\s*Карт/i) 
                                              || bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*С\s*банками\s*Ozon/i);
-                                    if (mCard) cardPrice = mCard[1].replace(/[^0-9]/g, "");
+                                    if (mCard) cardPrice = mCard[1].replace(/[^0-9]/g, '');
                                     
                                     var mOther = bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*С\s*другими\s*банками/i)
                                               || bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*без\s*Ozon\s*Карты/i);
-                                    if (mOther) sitePrice = mOther[1].replace(/[^0-9]/g, "");
+                                    if (mOther) sitePrice = mOther[1].replace(/[^0-9]/g, '');
                                     
                                     if (!sitePrice && !cardPrice) {
                                         var allPrices = [];
                                         var regex = /([0-9\s\u00A0\u2009]{2,9})\s*₽/g;
                                         var match;
                                         while ((match = regex.exec(bodyText)) !== null) {
-                                            var val = parseInt(match[1].replace(/[^0-9]/g, ""), 10);
+                                            var val = parseInt(match[1].replace(/[^0-9]/g, ''), 10);
                                             if (val > 50 && val < 500000) allPrices.push(val);
                                         }
                                         if (allPrices.length > 0) {
@@ -89,29 +88,34 @@ object OzonWebViewFetcher {
                                     }
                                     
                                     return JSON.stringify({
-                                        status: (cardPrice || sitePrice) ? "ok" : "no_prices",
+                                        status: (cardPrice || sitePrice) ? 'ok' : 'no_prices',
                                         cardPrice: cardPrice,
                                         sitePrice: sitePrice,
-                                        title: document.title || ""
+                                        title: document.title || ''
                                     });
                                 })();
                             """.trimIndent()
 
                             webView.evaluateJavascript(jsCode) { rawResult ->
                                 try {
-                                    val cleanJson = rawResult.trim('"')
-                                        .replace("\\"", """)
-                                        .replace("\\\\", "\\")
+                                    var cleanJson = rawResult ?: ""
+                                    if (cleanJson.startsWith("\"") && cleanJson.endsWith("\"") && cleanJson.length >= 2) {
+                                        cleanJson = cleanJson.substring(1, cleanJson.length - 1)
+                                            .replace("\\\"", "\"")
+                                            .replace("\\\\", "\\")
+                                    }
                                     val obj = JSONObject(cleanJson)
                                     val status = obj.optString("status")
                                     if (status == "ok") {
                                         val cPrice = obj.optString("cardPrice").toDoubleOrNull()
                                         val sPrice = obj.optString("sitePrice").toDoubleOrNull() ?: cPrice
+                                        val sStr = sPrice?.toInt()?.toString() ?: "—"
+                                        val cStr = cPrice?.toInt()?.toString() ?: "—"
                                         finishWith(
                                             OzonStorefrontPrices(
                                                 sitePrice = sPrice,
                                                 cardPrice = cPrice ?: sPrice,
-                                                debugInfo = "WebView OK | Сайт: " + (sPrice?.toInt() ?: "—") + "₽ | OzonКарта: " + (cPrice?.toInt() ?: "—") + "₽"
+                                                debugInfo = "WebView OK | Сайт: " + sStr + "₽ | OzonКарта: " + cStr + "₽"
                                             )
                                         )
                                     } else if (attempt < 5) {
