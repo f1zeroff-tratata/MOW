@@ -62,30 +62,42 @@ object OzonWebViewFetcher {
                                     var bodyText = document.body ? document.body.innerText : '';
                                     if (!bodyText || bodyText.length < 150) return JSON.stringify({status: 'loading'});
                                     
+                                    var normalized = bodyText.replace(/[\u00A0\u2000-\u200F\u202F]/g, ' ');
+                                    
                                     var cardPrice = null;
                                     var sitePrice = null;
                                     
-                                    var mCard = bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*(?:c|с)\s*Ozon\s*Карт/i) 
-                                             || bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*С\s*банками\s*Ozon/i);
+                                    var mCard = normalized.match(/([0-9][0-9\s]{1,8})\s*₽[\s\S]{0,40}?(?:С\s*банками|Ozon\s*Карт)/i);
                                     if (mCard) cardPrice = mCard[1].replace(/[^0-9]/g, '');
                                     
-                                    var mOther = bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*С\s*другими\s*банками/i)
-                                              || bodyText.match(/([0-9\s\u00A0\u2009]{2,9})\s*₽\s*без\s*Ozon\s*Карты/i);
+                                    var mOther = normalized.match(/([0-9][0-9\s]{1,8})\s*₽[\s\S]{0,40}?(?:С\s*другими\s*банками|без\s*Ozon\s*Карт)/i);
                                     if (mOther) sitePrice = mOther[1].replace(/[^0-9]/g, '');
                                     
-                                    if (!sitePrice && !cardPrice) {
-                                        var allPrices = [];
-                                        var regex = /([0-9\s\u00A0\u2009]{2,9})\s*₽/g;
-                                        var match;
-                                        while ((match = regex.exec(bodyText)) !== null) {
-                                            var val = parseInt(match[1].replace(/[^0-9]/g, ''), 10);
-                                            if (val > 50 && val < 500000) allPrices.push(val);
-                                        }
-                                        if (allPrices.length > 0) {
-                                            cardPrice = allPrices[0].toString();
-                                            sitePrice = (allPrices.length > 1 ? allPrices[1] : allPrices[0]).toString();
+                                    var allPrices = [];
+                                    var regex = /([0-9][0-9\s]{1,8})\s*₽/g;
+                                    var match;
+                                    while ((match = regex.exec(normalized)) !== null) {
+                                        var val = parseInt(match[1].replace(/[^0-9]/g, ''), 10);
+                                        if (val > 50 && val < 500000) allPrices.push(val);
+                                    }
+                                    
+                                    if (!cardPrice && allPrices.length > 0) {
+                                        cardPrice = allPrices[0].toString();
+                                    }
+                                    
+                                    if (!sitePrice && cardPrice) {
+                                        var cVal = parseInt(cardPrice, 10);
+                                        var idx = allPrices.indexOf(cVal);
+                                        var startIdx = idx >= 0 ? idx + 1 : 0;
+                                        for (var i = startIdx; i < Math.min(allPrices.length, startIdx + 5); i++) {
+                                            if (allPrices[i] > cVal && allPrices[i] < cVal * 2.5) {
+                                                sitePrice = allPrices[i].toString();
+                                                break;
+                                            }
                                         }
                                     }
+                                    
+                                    if (!sitePrice) sitePrice = cardPrice;
                                     
                                     return JSON.stringify({
                                         status: (cardPrice || sitePrice) ? 'ok' : 'no_prices',
