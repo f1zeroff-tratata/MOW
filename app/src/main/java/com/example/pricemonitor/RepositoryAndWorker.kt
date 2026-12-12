@@ -66,18 +66,18 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon (игнорируем нулевые значения)
+        // Склейка данных Ozon: берем реальную цену продажи (marketing_seller_price) вместо базовой до скидок
         ozonDeferred.await()?.forEach { item ->
             val code = item.offer_id
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
-            val basePrice = item.price?.price?.toDoubleOrNull()?.takeIf { it > 0 }
-            val sellerActionPrice = item.price?.marketing_seller_price?.toDoubleOrNull()?.takeIf { it > 0 }
-                ?: basePrice
+            val oldBasePrice = item.price?.price?.toDoubleOrNull()?.takeIf { it > 0 }
+            val actualSellerPrice = item.price?.marketing_seller_price?.toDoubleOrNull()?.takeIf { it > 0 }
+                ?: oldBasePrice
 
             mergedMap[code] = current.copy(
                 ozonProductId = item.product_id,
-                ozonPrice = basePrice,
-                ozonBuyerPrice = sellerActionPrice
+                ozonPrice = actualSellerPrice,
+                ozonBuyerPrice = actualSellerPrice
             )
         }
 
@@ -104,7 +104,7 @@ class PriceRepository(private val context: Context) {
         val api = ApiFactory.createYmApi(prefs.ymApiKey)
         api.updatePrices(prefs.ymBusinessId, YmPriceUpdateRequest(listOf(YmOfferPriceUpdate(vendorCode, YmPriceInput(newPrice)))))
         dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(ymPrice = newPrice))
+            dao.updateProduct(it.copy(ymPrice = newPrice, ymBuyerPrice = newPrice))
         }
     }
 
@@ -112,7 +112,7 @@ class PriceRepository(private val context: Context) {
         val api = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey)
         api.updatePrices(OzonPriceUpdateRequest(listOf(OzonPriceUpdateItem(vendorCode, productId, newPrice.toInt().toString()))))
         dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(ozonPrice = newPrice))
+            dao.updateProduct(it.copy(ozonPrice = newPrice, ozonBuyerPrice = newPrice))
         }
     }
 
@@ -120,7 +120,7 @@ class PriceRepository(private val context: Context) {
         val api = ApiFactory.createWbApi(prefs.wbToken)
         api.uploadPrices(WbPriceUploadRequest(listOf(WbPriceUploadItem(nmId, newPrice.toInt(), 0))))
         dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(wbPrice = newPrice))
+            dao.updateProduct(it.copy(wbPrice = newPrice, wbBuyerPrice = newPrice))
         }
     }
 
