@@ -99,11 +99,17 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon + WebView только для карточек Ozon
+        // Склейка данных Ozon по гибридной схеме (1 WebView cookie + параллельный JSON API)
         ozonDeferred.await()?.let { (rawItems, skuMap) ->
-            val total = rawItems.size
-            rawItems.forEachIndexed { index, rawObj ->
-                val code = rawObj.get("offer_id")?.asString ?: return@forEachIndexed
+            val allSkus = skuMap.values.distinct()
+            val storefrontMap = if (useWebViewForOzon && allSkus.isNotEmpty()) {
+                OzonWebViewFetcher.fetchPricesBatch(context, allSkus, onProgress)
+            } else {
+                emptyMap()
+            }
+
+            rawItems.forEach { rawObj ->
+                val code = rawObj.get("offer_id")?.asString ?: return@forEach
                 val productId = rawObj.get("product_id")?.asLong
                 val priceObj = rawObj.getAsJsonObject("price")
 
@@ -116,11 +122,10 @@ class PriceRepository(private val context: Context) {
                 var statusLog = "SKU: " + (sku?.toString() ?: "нет")
 
                 if (useWebViewForOzon && sku != null) {
-                    onProgress?.invoke("Ozon витрина (" + (index + 1) + "/" + total + "): арт. " + code)
-                    val webRes = OzonWebViewFetcher.fetchPriceForSku(context, sku)
-                    finalSitePrice = webRes.sitePrice
-                    finalCardPrice = webRes.cardPrice
-                    statusLog = "SKU: " + sku + " | " + webRes.debugInfo
+                    val webRes = storefrontMap[sku]
+                    finalSitePrice = webRes?.sitePrice
+                    finalCardPrice = webRes?.cardPrice
+                    statusLog = "SKU: " + sku + " | " + (webRes?.debugInfo ?: "нет ответа")
                 } else if (!useWebViewForOzon) {
                     val prev = existingMap[code]
                     finalSitePrice = prev?.ozonPrice
