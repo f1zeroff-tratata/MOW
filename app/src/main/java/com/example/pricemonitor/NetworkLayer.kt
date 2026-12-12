@@ -1,5 +1,6 @@
 package com.example.pricemonitor
 
+import com.google.gson.JsonElement
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -21,7 +22,7 @@ data class YmPriceUpdateRequest(val offers: List<YmOfferPriceUpdate>)
 data class YmOfferPriceUpdate(val offerId: String, val price: YmPriceInput)
 data class YmPriceInput(val value: Double, val currencyId: String = "RUR")
 
-// ================= DTO МОДЕЛИ: OZON (v5 с обязательным cursor) =================
+// ================= DTO МОДЕЛИ: OZON (v5 с сохранением сырого JSON) =================
 data class OzonPriceRequest(
     val cursor: String = "",
     val filter: OzonFilter = OzonFilter(),
@@ -37,13 +38,9 @@ data class OzonPriceResultWrapper(val items: List<OzonPriceItem>?)
 data class OzonPriceItem(
     val product_id: Long,
     val offer_id: String,
-    val price: OzonPriceDetails?
-)
-data class OzonPriceDetails(
-    val price: Double?,                  // Цена до скидки (13340 ₽)
-    val old_price: Double?,              // Зачеркнутая цена
-    val marketing_seller_price: Double?, // Реальная цена продажи в кабинете (7863 ₽)
-    val min_price: Double?               // Минимальная цена по автоакциям
+    val price: JsonElement?,
+    val commissions: JsonElement?,
+    val price_indexes: JsonElement?
 )
 
 data class OzonPriceUpdateRequest(val prices: List<OzonPriceUpdateItem>)

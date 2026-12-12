@@ -7,11 +7,13 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,10 +26,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -37,16 +41,26 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
+val BrandBlue = Color(0xFF0066CC)
+val LightBg = Color(0xFFF3F6FA)
+
+val BrandColorScheme = lightColorScheme(
+    primary = BrandBlue,
+    onPrimary = Color.White,
+    background = LightBg,
+    surface = Color.White,
+    surfaceVariant = Color(0xFFE9EFF6),
+    onSurface = Color(0xFF1A1C1E)
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Запрос разрешения на уведомления (Android 13+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // Запуск фоновой проверки каждые 30 минут
         val workRequest = PeriodicWorkRequestBuilder<PriceCheckWorker>(30, TimeUnit.MINUTES).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "mp_price_monitor",
@@ -55,7 +69,7 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = BrandColorScheme) {
                 AppNavigation()
             }
         }
@@ -95,7 +109,6 @@ fun AppNavigation() {
     }
 }
 
-// ================= ЭКРАН 1: СПИСОК ТОВАРОВ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductListScreen(
@@ -116,7 +129,12 @@ fun ProductListScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Контроль цен МП") },
+                title = { Text("БАНЕР24 — Цены МП", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = BrandBlue,
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
                 actions = {
                     IconButton(onClick = {
                         scope.launch {
@@ -140,7 +158,7 @@ fun ProductListScreen(
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+        Column(modifier = Modifier.padding(padding).fillMaxSize().background(LightBg)) {
             if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
             OutlinedTextField(
@@ -171,6 +189,7 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
     val threshold = item.minBuyerPriceThreshold
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -191,7 +210,7 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
                 Text(
                     text = "Порог уведомления: ${threshold.toInt()} ₽",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = BrandBlue,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -217,7 +236,6 @@ fun PriceRow(mpName: String, basePrice: Double?, buyerPrice: Double?, threshold:
     }
 }
 
-// ================= ЭКРАН 2: КАРТОЧКА ТОВАРА И ИЗМЕНЕНИЕ ЦЕН =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: () -> Unit) {
@@ -233,6 +251,11 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
         topBar = {
             TopAppBar(
                 title = { Text("Редактирование цен") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = BrandBlue,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }
@@ -249,7 +272,6 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
             Text(product.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Артикул: ${product.vendorCode}", color = Color.Gray)
 
-            // Блок Яндекс Маркет
             MarketplaceEditBlock(
                 title = "Яндекс Маркет (для пок: ${product.ymBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = ymInput,
@@ -265,7 +287,6 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 }
             )
 
-            // Блок Ozon
             MarketplaceEditBlock(
                 title = "Ozon (для пок: ${product.ozonBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = ozonInput,
@@ -282,7 +303,6 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 }
             )
 
-            // Блок Wildberries
             MarketplaceEditBlock(
                 title = "Wildberries (для пок: ${product.wbBuyerPrice?.toInt() ?: "—"} ₽)",
                 value = wbInput,
@@ -301,7 +321,6 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
 
             Divider()
 
-            // Порог уведомлений
             Text("Контроль снижения цены площадкой", fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = thresholdInput,
@@ -320,6 +339,24 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Сохранить порог уведомления")
+            }
+
+            if (!product.ozonRawJson.isNullOrEmpty()) {
+                Divider()
+                Text("Диагностика: сырой ответ Ozon API", fontWeight = FontWeight.Bold, color = Color.Gray)
+                Surface(
+                    color = Color(0xFF1E1E1E),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = product.ozonRawJson,
+                        color = Color(0xFF9CDCFE),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
         }
     }
@@ -351,7 +388,6 @@ fun MarketplaceEditBlock(
     }
 }
 
-// ================= ЭКРАН 3: НАСТРОЙКИ API КЛЮЧЕЙ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
@@ -368,6 +404,11 @@ fun SettingsScreen(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Настройки API ключей") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = BrandBlue,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
                 }

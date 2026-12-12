@@ -11,12 +11,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.google.gson.GsonBuilder
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
 class PriceRepository(private val context: Context) {
     private val prefs = PrefsManager(context)
     private val dao = AppDatabase.getDatabase(context).productDao()
+    private val prettyGson = GsonBuilder().setPrettyPrinting().create()
 
     val productsFlow = dao.getAllProductsFlow()
 
@@ -34,7 +36,7 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        // 2. Запрос Ozon (с обязательным cursor = "")
+        // 2. Запрос Ozon
         val ozonDeferred = async {
             if (prefs.ozonClientId.isNotEmpty() && prefs.ozonApiKey.isNotEmpty()) {
                 val resp = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey).getPrices(OzonPriceRequest())
@@ -61,18 +63,25 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon: берем реальную цену продажи (marketing_seller_price)
+        // Склейка данных Ozon + сохранение сырого JSON
         ozonDeferred.await()?.forEach { item ->
             val code = item.offer_id
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
-            val basePrice = item.price?.price?.takeIf { it > 0 }
-            val actualSellerPrice = item.price?.marketing_seller_price?.takeIf { it > 0 }
-                ?: basePrice
+            val priceObj = item.price?.takeIf { it.isJsonObject }?.asJsonObject
+
+            val rawBase = priceObj?.get("price")?.asDouble?.takeIf { it > 0 }
+            val marketingSeller = priceObj?.get("marketing_seller_price")?.asDouble?.takeIf { it > 0 }
+            val minPrice = priceObj?.get("min_price")?.asDouble?.takeIf { it > 0 }
+            val netPrice = priceObj?.get("net_price")?.asDouble?.takeIf { it > 0 }
+
+            val actualPrice = marketingSeller ?: minPrice ?: netPrice ?: rawBase
+            val rawDebug = prettyGson.toJson(item)
 
             mergedMap[code] = current.copy(
                 ozonProductId = item.product_id,
-                ozonPrice = actualSellerPrice,
-                ozonBuyerPrice = actualSellerPrice
+                ozonPrice = actualPrice,
+                ozonBuyerPrice = actualPrice,
+                ozonRawJson = rawDebug
             )
         }
 
