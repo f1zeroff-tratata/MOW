@@ -128,6 +128,7 @@ fun ProductListScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
 
     val filteredProducts = products.filter {
@@ -145,19 +146,25 @@ fun ProductListScreen(
                 ),
                 title = { Text("БАНЕР24 • Цены МП", style = MaterialTheme.typography.titleLarge) },
                 actions = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            isLoading = true
-                            try {
-                                repo.syncAllMarketplaces()
-                                Toast.makeText(context, "Цены обновлены", Toast.LENGTH_SHORT).show()
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                            } finally {
-                                isLoading = false
+                    IconButton(
+                        enabled = !isLoading,
+                        onClick = {
+                            scope.launch {
+                                isLoading = true
+                                try {
+                                    repo.syncAllMarketplaces(useWebViewForOzon = true) { status ->
+                                        progressText = status
+                                    }
+                                    Toast.makeText(context, "Цены обновлены", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                                } finally {
+                                    isLoading = false
+                                    progressText = ""
+                                }
                             }
                         }
-                    }) {
+                    ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Обновить")
                     }
                     IconButton(onClick = onOpenSettings) {
@@ -168,7 +175,17 @@ fun ProductListScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandBlue)
+            if (isLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandBlue)
+                if (progressText.isNotEmpty()) {
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandBlue,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = searchQuery,
@@ -367,7 +384,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
 
             if (!product.ozonRawDebug.isNullOrEmpty()) {
                 Divider()
-                Text("Диагностика Ozon (SKU и API):", fontWeight = FontWeight.Bold, color = BrandBlue)
+                Text("Диагностика Ozon (WebView и API):", fontWeight = FontWeight.Bold, color = BrandBlue)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
