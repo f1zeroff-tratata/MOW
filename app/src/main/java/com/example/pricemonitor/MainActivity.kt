@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -43,21 +45,22 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-val BrandBlue = Color(0xFF0A66C2)
 val AppColors = lightColorScheme(
-    primary = BrandBlue,
+    primary = Color(0xFF0057B8),
     onPrimary = Color.White,
-    background = Color(0xFFF3F6FA),
+    background = Color(0xFFEEF3F8),
     surface = Color.White,
     surfaceVariant = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF14181F)
+    onSurface = Color(0xFF141B24)
 )
 
 val AppTypography = Typography(
     titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 20.sp),
     titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 15.sp),
     bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp),
-    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+    bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 12.sp),
+    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 11.sp)
 )
 
 class MainActivity : ComponentActivity() {
@@ -116,7 +119,6 @@ fun AppNavigation() {
     }
 }
 
-// ================= ЭКРАН 1: СПИСОК ТОВАРОВ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductListScreen(
@@ -140,24 +142,25 @@ fun ProductListScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BrandBlue,
+                    containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
-                title = { Text("БАНЕР24 • Цены МП", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("БАНЕР24 • Цены МП") },
                 actions = {
                     IconButton(
                         enabled = !isLoading,
                         onClick = {
                             scope.launch {
                                 isLoading = true
+                                progressText = "Запрос API маркетплейсов..."
                                 try {
                                     repo.syncAllMarketplaces(useWebViewForOzon = true) { status ->
                                         progressText = status
                                     }
                                     Toast.makeText(context, "Цены обновлены", Toast.LENGTH_SHORT).show()
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Ошибка: " + e.message, Toast.LENGTH_LONG).show()
                                 } finally {
                                     isLoading = false
                                     progressText = ""
@@ -176,12 +179,12 @@ fun ProductListScreen(
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandBlue)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 if (progressText.isNotEmpty()) {
                     Text(
                         text = progressText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = BrandBlue,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                     )
                 }
@@ -191,8 +194,14 @@ fun ProductListScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 label = { Text("Поиск по артикулу или названию") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White
+                ),
                 singleLine = true
             )
 
@@ -215,8 +224,11 @@ fun ProductListScreen(
 fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
     val threshold = item.minBuyerPriceThreshold
     Card(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -226,25 +238,50 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2
             )
+            val skuText = if (item.ozonSku != null) " • SKU: " + item.ozonSku else ""
             Text(
-                text = "Арт: ${item.vendorCode}" + (item.ozonSku?.let { " • SKU: $it" } ?: ""),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF6B7280),
+                text = "Арт: " + item.vendorCode + skuText,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF6B7785),
                 modifier = Modifier.padding(top = 2.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            PriceLogoRow(R.drawable.ic_logo_ym, "Я.Маркет", item.ymPrice, item.ymBuyerPrice, threshold)
-            Spacer(modifier = Modifier.height(6.dp))
-            PriceLogoRow(R.drawable.ic_logo_ozon, "Ozon", item.ozonPrice, item.ozonBuyerPrice, threshold)
-            Spacer(modifier = Modifier.height(6.dp))
-            PriceLogoRow(R.drawable.ic_logo_wb, "Wildberries", item.wbPrice, item.wbBuyerPrice, threshold)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MarketplaceColoredRow(
+                    logoRes = R.drawable.ic_logo_ym,
+                    contentDesc = "Яндекс Маркет",
+                    rowBgColor = Color(0xFFFFF8DB),
+                    borderColor = Color(0xFFFFD633),
+                    basePrice = item.ymPrice,
+                    buyerPrice = item.ymBuyerPrice,
+                    threshold = threshold
+                )
+                MarketplaceColoredRow(
+                    logoRes = R.drawable.ic_logo_ozon,
+                    contentDesc = "Ozon",
+                    rowBgColor = Color(0xFFE6F0FF),
+                    borderColor = Color(0xFF99C2FF),
+                    basePrice = item.ozonPrice,
+                    buyerPrice = item.ozonBuyerPrice,
+                    threshold = threshold
+                )
+                MarketplaceColoredRow(
+                    logoRes = R.drawable.ic_logo_wb,
+                    contentDesc = "Wildberries",
+                    rowBgColor = Color(0xFFFBE8F7),
+                    borderColor = Color(0xFFF0A8E2),
+                    basePrice = item.wbPrice,
+                    buyerPrice = item.wbBuyerPrice,
+                    threshold = threshold
+                )
+            }
 
             if (threshold != null) {
                 Text(
-                    text = "Порог уведомления: ${threshold.toInt()} ₽",
+                    text = "Порог уведомления: " + threshold.toInt() + " ₽",
                     style = MaterialTheme.typography.labelSmall,
-                    color = BrandBlue,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
@@ -253,30 +290,47 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
 }
 
 @Composable
-fun PriceLogoRow(logoResId: Int, desc: String, basePrice: Double?, buyerPrice: Double?, threshold: Double?) {
+fun MarketplaceColoredRow(
+    logoRes: Int,
+    contentDesc: String,
+    rowBgColor: Color,
+    borderColor: Color,
+    basePrice: Double?,
+    buyerPrice: Double?,
+    threshold: Double?
+) {
     val isAlert = threshold != null && buyerPrice != null && buyerPrice < threshold
+    val finalBg = if (isAlert) Color(0xFFFFE5E5) else rowBgColor
+    val finalBorder = if (isAlert) Color(0xFFFF4D4D) else borderColor
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(finalBg)
+            .border(1.dp, finalBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Image(
-            painter = painterResource(id = logoResId),
-            contentDescription = desc,
-            modifier = Modifier.height(22.dp)
+            painter = painterResource(id = logoRes),
+            contentDescription = contentDesc,
+            modifier = Modifier
+                .width(92.dp)
+                .height(28.dp)
         )
         val baseStr = basePrice?.toInt()?.let { "$it ₽" } ?: "—"
         val buyerStr = buyerPrice?.toInt()?.let { "(пок: $it ₽)" } ?: ""
         Text(
             text = "$baseStr $buyerStr",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (isAlert) FontWeight.Bold else FontWeight.Medium,
-            color = if (isAlert) Color(0xFFD32F2F) else Color(0xFF1F2937)
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (isAlert) Color(0xFFD32F2F) else Color(0xFF141B24)
         )
     }
 }
 
-// ================= ЭКРАН 2: КАРТОЧКА ТОВАРА И ИЗМЕНЕНИЕ ЦЕН =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: () -> Unit) {
@@ -292,7 +346,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BrandBlue,
+                    containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 ),
@@ -310,11 +364,11 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(product.name, style = MaterialTheme.typography.titleMedium)
-            Text("Артикул: ${product.vendorCode}", color = Color.Gray)
+            Text(product.name, style = MaterialTheme.typography.titleLarge)
+            Text("Артикул: " + product.vendorCode, color = Color.Gray)
 
             MarketplaceEditBlock(
-                title = "Яндекс Маркет (для пок: ${product.ymBuyerPrice?.toInt() ?: "—"} ₽)",
+                title = "Яндекс Маркет (для пок: " + (product.ymBuyerPrice?.toInt() ?: "—") + " ₽)",
                 value = ymInput,
                 onValueChange = { ymInput = it },
                 enabled = product.ymPrice != null,
@@ -323,13 +377,13 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                     scope.launch {
                         runCatching { repo.updateYmPrice(product.vendorCode, price) }
                             .onSuccess { Toast.makeText(context, "Цена ЯМ отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка ЯМ: " + it.message, Toast.LENGTH_LONG).show() }
                     }
                 }
             )
 
             MarketplaceEditBlock(
-                title = "Ozon (для пок: ${product.ozonBuyerPrice?.toInt() ?: "—"} ₽)",
+                title = "Ozon (сайт: " + (product.ozonPrice?.toInt() ?: "—") + " ₽ | Ozon Карта: " + (product.ozonBuyerPrice?.toInt() ?: "—") + " ₽)",
                 value = ozonInput,
                 onValueChange = { ozonInput = it },
                 enabled = product.ozonProductId != null,
@@ -339,13 +393,13 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                     scope.launch {
                         runCatching { repo.updateOzonPrice(product.vendorCode, pid, price) }
                             .onSuccess { Toast.makeText(context, "Цена Ozon отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка Ozon: " + it.message, Toast.LENGTH_LONG).show() }
                     }
                 }
             )
 
             MarketplaceEditBlock(
-                title = "Wildberries (для пок: ${product.wbBuyerPrice?.toInt() ?: "—"} ₽)",
+                title = "Wildberries (для пок: " + (product.wbBuyerPrice?.toInt() ?: "—") + " ₽)",
                 value = wbInput,
                 onValueChange = { wbInput = it },
                 enabled = product.wbNmId != null,
@@ -355,7 +409,7 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                     scope.launch {
                         runCatching { repo.updateWbPrice(product.vendorCode, nmId, price) }
                             .onSuccess { Toast.makeText(context, "Цена WB отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка WB: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка WB: " + it.message, Toast.LENGTH_LONG).show() }
                     }
                 }
             )
@@ -382,19 +436,20 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
                 Text("Сохранить порог уведомления")
             }
 
-            if (!product.ozonRawDebug.isNullOrEmpty()) {
+            if (product.ozonRawDebug.isNotEmpty()) {
                 Divider()
-                Text("Диагностика Ozon (WebView и API):", fontWeight = FontWeight.Bold, color = BrandBlue)
+                Text("Диагностика Ozon (WebView и API):", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1E1E1E), shape = RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1E1E1E), RoundedCornerShape(8.dp))
                         .padding(12.dp)
                 ) {
                     Text(
                         text = product.ozonRawDebug,
-                        color = Color(0xFF4AF626),
-                        fontSize = 11.sp
+                        color = Color(0xFF81C784),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
             }
@@ -428,7 +483,6 @@ fun MarketplaceEditBlock(
     }
 }
 
-// ================= ЭКРАН 3: НАСТРОЙКИ API КЛЮЧЕЙ =================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
@@ -445,7 +499,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BrandBlue,
+                    containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 ),
