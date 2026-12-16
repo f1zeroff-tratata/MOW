@@ -23,17 +23,17 @@ class PriceRepository(private val context: Context) {
     val productsFlow = dao.getAllProductsFlow()
 
     suspend fun syncAllMarketplaces(
-        useWebViewForOzon: Boolean = true,
-        onProgress: ((String) -> Unit)? = null
+        useWebView: Boolean = false,
+        onProgress: (String) -> Unit = {}
     ): List<UnifiedProduct> = coroutineScope {
         val existingMap = dao.getAllProductsList().associateBy { it.vendorCode }
         val mergedMap = mutableMapOf<String, UnifiedProduct>()
 
         existingMap.forEach { (k, v) -> mergedMap[k] = v }
 
-        onProgress?.invoke("Загрузка API Яндекс Маркета, Ozon и WB...")
+        onProgress("Запрос API маркетплейсов...")
 
-        // 1. Запрос Яндекс Маркета (официальный API)
+        // 1. Запрос Яндекс Маркета
         val ymDeferred = async {
             if (prefs.ymApiKey.isNotEmpty() && prefs.ymBusinessId.isNotEmpty()) {
                 val api = ApiFactory.createYmApi(prefs.ymApiKey)
@@ -41,7 +41,7 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        // 2. Запрос Ozon (официальный API: цены + SKU)
+        // 2. Запрос Ozon (Цены + SKU)
         val ozonDeferred = async {
             if (prefs.ozonClientId.isNotEmpty() && prefs.ozonApiKey.isNotEmpty()) {
                 val api = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey)
@@ -66,7 +66,7 @@ class PriceRepository(private val context: Context) {
             } else null
         }
 
-        // 3. Запрос Wildberries (официальный API)
+        // 3. Запрос Wildberries
         val wbDeferred = async {
             if (prefs.wbToken.isNotEmpty()) {
                 ApiFactory.createWbApi(prefs.wbToken).getGoods().data?.listGoods ?: emptyList()
@@ -85,6 +85,54 @@ class PriceRepository(private val context: Context) {
             )
         }
 
+        // Склейка данных Ozon
+        ozonDeferred.await()?.let { (rawItems, skuMap) ->
+            val skusToFetch = rawItems.mapNotNull { rawObj ->
+                val code = rawObj.get("offer_id")?.asString ?: return@mapNotNull null
+                skuMap[code] ?: existingMap[code]?.ozonSku
+            }.distinct()
+
+            val webViewPrices: Map<Long, OzonWebViewResult> = if (useWebView && skusToFetch.isNotEmpty()) {
+                OzonWebViewFetcher.fetchPricesBatch(context, skusToFetch) { done, total, sku ->
+                    onProgress("Витрина Ozon: $done из $total (SKU $sku)")
+                }
+            } else {
+                emptyMap()
+            }
+
+            rawItems.forEach { rawObj ->
+                val code = rawObj.get("offer_id")?.asString ?: return@forEach
+                val productId = rawObj.get("product_id")?.asLong
+                val priceObj = rawObj.getAsJsonObject("price")
+
+                val sellerBase = priceObj?.get("marketing_seller_price")?.asDouble?.takeIf { it > 0 }
+                    ?: priceObj?.get("price")?.asDouble?.takeIf { it > 0 }
+
+                val sku = skuMap[code] ?: existingMap[code]?.ozonSku
+                val wvRes = if (sku != null) webViewPrices[sku] else null
+
+                val finalSitePrice = wvRes?.sitePrice
+                    ?: (if (!useWebView) existingMap[code]?.ozonPrice else null)
+                    ?: sellerBase
+
+                val finalBuyerPrice = wvRes?.cardPrice
+                    ?: (if (!useWebView) existingMap[code]?.ozonBuyerPrice else null)
+                    ?: finalSitePrice
+
+                val statusLine = wvRes?.debugStatus
+                    ?: if (sku != null) "SKU: $sku | Кэш витрины" else "SKU не найден"
+
+                val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
+                mergedMap[code] = current.copy(
+                    ozonProductId = productId,
+                    ozonSku = sku,
+                    ozonPrice = finalSitePrice,
+                    ozonBuyerPrice = finalBuyerPrice,
+                    ozonRawDebug = statusLine + "\n\n" + prettyGson.toJson(rawObj)
+                )
+            }
+        }
+
         // Склейка данных WB
         wbDeferred.await()?.forEach { good ->
             val code = good.vendorCode
@@ -99,54 +147,9 @@ class PriceRepository(private val context: Context) {
             )
         }
 
-        // Склейка данных Ozon по гибридной схеме (1 WebView cookie + параллельный JSON API)
-        ozonDeferred.await()?.let { (rawItems, skuMap) ->
-            val allSkus = skuMap.values.distinct()
-            val storefrontMap = if (useWebViewForOzon && allSkus.isNotEmpty()) {
-                OzonWebViewFetcher.fetchPricesBatch(context, allSkus, onProgress)
-            } else {
-                emptyMap()
-            }
-
-            rawItems.forEach { rawObj ->
-                val code = rawObj.get("offer_id")?.asString ?: return@forEach
-                val productId = rawObj.get("product_id")?.asLong
-                val priceObj = rawObj.getAsJsonObject("price")
-
-                val sellerBase = priceObj?.get("marketing_seller_price")?.asDouble?.takeIf { it > 0 }
-                    ?: priceObj?.get("price")?.asDouble?.takeIf { it > 0 }
-
-                val sku = skuMap[code]
-                var finalSitePrice: Double? = null
-                var finalCardPrice: Double? = null
-                var statusLog = "SKU: " + (sku?.toString() ?: "нет")
-
-                if (useWebViewForOzon && sku != null) {
-                    val webRes = storefrontMap[sku]
-                    finalSitePrice = webRes?.sitePrice
-                    finalCardPrice = webRes?.cardPrice
-                    statusLog = "SKU: " + sku + " | " + (webRes?.debugInfo ?: "нет ответа")
-                } else if (!useWebViewForOzon) {
-                    val prev = existingMap[code]
-                    finalSitePrice = prev?.ozonPrice
-                    finalCardPrice = prev?.ozonBuyerPrice
-                    statusLog = "Фоновый режим (используется кэш витрины)"
-                }
-
-                val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
-                mergedMap[code] = current.copy(
-                    ozonProductId = productId,
-                    ozonSku = sku,
-                    ozonPrice = finalSitePrice ?: sellerBase,
-                    ozonBuyerPrice = finalCardPrice ?: finalSitePrice ?: sellerBase,
-                    ozonRawDebug = statusLog + "\n\n" + prettyGson.toJson(rawObj)
-                )
-            }
-        }
-
         val finalList = mergedMap.values.toList()
         dao.insertAll(finalList)
-        onProgress?.invoke("")
+        onProgress("")
         return@coroutineScope finalList
     }
 
@@ -208,7 +211,7 @@ class PriceCheckWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         return try {
             val repo = PriceRepository(applicationContext)
-            val products = repo.syncAllMarketplaces(useWebViewForOzon = false)
+            val products = repo.syncAllMarketplaces(useWebView = false)
 
             products.forEachIndexed { index, product ->
                 val threshold = product.minBuyerPriceThreshold ?: return@forEachIndexed
