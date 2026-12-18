@@ -4,20 +4,22 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import kotlin.coroutines.resume
+import java.io.ByteArrayInputStream
 
 data class OzonWebViewResult(
     val sitePrice: Double?,
@@ -27,203 +29,228 @@ data class OzonWebViewResult(
 
 object OzonWebViewFetcher {
 
+    private val emptyBytes = ByteArray(0)
+
     suspend fun fetchPricesBatch(
         context: Context,
-        skus: List<Long>,
-        onProgress: (done: Int, total: Int, sku: Long) -> Unit = { _, _, _ -> }
-    ): Map<Long, OzonWebViewResult> {
-        if (skus.isEmpty()) return emptyMap()
-        val results = java.util.concurrent.ConcurrentHashMap<Long, OzonWebViewResult>()
-        val semaphore = Semaphore(5)
-        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        skuMap: Map<String, Long>,
+        onProgress: ((current: Int, total: Int, offerId: String) -> Unit)? = null
+    ): Map<String, OzonWebViewResult> = coroutineScope {
+        if (skuMap.isEmpty()) return@coroutineScope emptyMap()
 
-        // Основной проход в 5 потоков
-        coroutineScope {
-            skus.map { sku ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
+        val results = mutableMapOf<String, OzonWebViewResult>()
+        val entries = skuMap.entries.toList()
+        val total = entries.size
+        var completedCount = 0
+
+        // Пул на 5 параллельных потоков WebView
+        val semaphore = Semaphore(5)
+
+        val initialDeferreds = entries.map { (offerId, sku) ->
+            async {
+                semaphore.withPermit {
+                    val res = fetchSingleSku(context, sku)
+                    synchronized(results) {
+                        results[offerId] = res
+                        completedCount++
+                        onProgress?.invoke(completedCount, total, offerId)
+                    }
+                }
+            }
+        }
+        initialDeferreds.awaitAll()
+
+        // Автоматическая докачка (retry в 2 потока) для товаров, где не удалось получить цены
+        val failedEntries = entries.filter { (offerId, _) ->
+            val r = results[offerId]
+            r == null || (r.sitePrice == null && r.cardPrice == null)
+        }
+
+        if (failedEntries.isNotEmpty()) {
+            val retrySemaphore = Semaphore(2)
+            failedEntries.map { (offerId, sku) ->
+                async {
+                    retrySemaphore.withPermit {
                         val res = fetchSingleSku(context, sku)
-                        results[sku] = res
-                        val doneCount = completed.incrementAndGet()
-                        withContext(Dispatchers.Main) {
-                            onProgress(doneCount, skus.size, sku)
+                        if (res.sitePrice != null || res.cardPrice != null) {
+                            synchronized(results) {
+                                results[offerId] = res.copy(debugStatus = res.debugStatus + " (retry OK)")
+                            }
                         }
                     }
                 }
             }.awaitAll()
         }
 
-        // Автоматическая докачка товаров, где не удалось получить цену с первой попытки
-        val failedSkus = skus.filter { sku ->
-            val r = results[sku]
-            r == null || (r.sitePrice == null && r.cardPrice == null)
-        }
-        if (failedSkus.isNotEmpty()) {
-            val retrySemaphore = Semaphore(2)
-            coroutineScope {
-                failedSkus.map { sku ->
-                    async(Dispatchers.IO) {
-                        retrySemaphore.withPermit {
-                            val retryRes = fetchSingleSku(context, sku)
-                            if (retryRes.sitePrice != null || retryRes.cardPrice != null) {
-                                results[sku] = retryRes
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-        }
-
-        return results
+        return@coroutineScope results
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchSingleSku(context: Context, sku: Long): OzonWebViewResult {
-        val result = withTimeoutOrNull(14_000L) {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<OzonWebViewResult> { cont ->
-                    val webView = WebView(context.applicationContext)
-                    val handler = Handler(Looper.getMainLooper())
-                    var finished = false
+        val deferred = CompletableDeferred<OzonWebViewResult>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webViewRef: WebView? = null
 
-                    fun cleanupAndResume(res: OzonWebViewResult) {
-                        if (finished) return
-                        finished = true
-                        handler.removeCallbacksAndMessages(null)
+        val jsExtractScript = """
+            (function() {
+                try {
+                    var html = document.documentElement.innerHTML || '';
+                    var text = document.body ? (document.body.innerText || '') : '';
+                    var skuStr = '$sku';
+
+                    var sitePrice = null;
+                    var cardPrice = null;
+
+                    // 1. Поиск цены без Ozon Карты ("С другими банками") в JSON микроразметки Schema.org / гидратации
+                    var schemaRegex = new RegExp('"price"\\s*:\\s*"(\\d+)"\\s*,\\s*"priceCurrency"\\s*:\\s*"RUB"\\s*,\\s*"sku"\\s*:\\s*"' + skuStr + '"');
+                    var schemaMatch = html.match(schemaRegex);
+                    if (!schemaMatch) {
+                        var revRegex = new RegExp('"sku"\\s*:\\s*"' + skuStr + '"[^}]{0,200}?"price"\\s*:\\s*"(\\d+)"');
+                        schemaMatch = html.match(revRegex);
+                    }
+                    if (schemaMatch && schemaMatch[1]) {
+                        sitePrice = parseFloat(schemaMatch[1]);
+                    }
+
+                    // 2. Поиск цены с Ozon Картой ("С банками Ozon") и резервный поиск по тексту
+                    var cardMatch = text.match(/([0-9][0-9\s\u00A0\u2009\u202F]{0,12})\s*₽\s*(?:С банками Ozon|Ozon Карт)/i);
+                    if (cardMatch && cardMatch[1]) {
+                        cardPrice = parseFloat(cardMatch[1].replace(/[^0-9]/g, ''));
+                    }
+
+                    var otherBankMatch = text.match(/([0-9][0-9\s\u00A0\u2009\u202F]{0,12})\s*₽\s*С другими банками/i);
+                    if (otherBankMatch && otherBankMatch[1]) {
+                        var parsedOther = parseFloat(otherBankMatch[1].replace(/[^0-9]/g, ''));
+                        if (parsedOther > 0) sitePrice = parsedOther;
+                    }
+
+                    // Резервный поиск первой крупной цены на карточке, если Ozon Карта не выделилась
+                    if (!cardPrice) {
+                        var allRub = text.match(/([0-9][0-9\s\u00A0\u2009\u202F]{1,10})\s*₽/g);
+                        if (allRub) {
+                            for (var i = 0; i < allRub.length; i++) {
+                                var num = parseFloat(allRub[i].replace(/[^0-9]/g, ''));
+                                if (num >= 100) {
+                                    cardPrice = num;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    return JSON.stringify({
+                        sitePrice: sitePrice,
+                        cardPrice: cardPrice,
+                        title: document.title || ''
+                    });
+                } catch (e) {
+                    return JSON.stringify({ error: e.toString() });
+                }
+            })();
+        """.trimIndent()
+
+        withContext(Dispatchers.Main) {
+            try {
+                val webView = WebView(context.applicationContext)
+                webViewRef = webView
+
+                webView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    blockNetworkImage = true
+                    loadsImagesAutomatically = false
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                }
+
+                var isPolling = false
+                var attempts = 0
+                val maxAttempts = 22
+
+                fun pollDom() {
+                    if (deferred.isCompleted) return
+                    attempts++
+                    webView.evaluateJavascript(jsExtractScript) { rawJson ->
+                        if (deferred.isCompleted) return@evaluateJavascript
                         try {
-                            webView.stopLoading()
-                            webView.loadUrl("about:blank")
-                            webView.destroy()
-                        } catch (_: Exception) {
-                        }
-                        if (cont.isActive) {
-                            cont.resume(res)
-                        }
-                    }
+                            val cleanJson = rawJson?.trim()?.removeSurrounding(""")
+                                ?.replace("\\\"", """)
+                                ?.replace("\\\\", "\\") ?: "{}"
+                            val obj = JSONObject(cleanJson)
 
-                    cont.invokeOnCancellation {
-                        handler.post {
-                            cleanupAndResume(OzonWebViewResult(null, null, "SKU: $sku | Отменено"))
-                        }
-                    }
+                            val sPrice = if (obj.has("sitePrice") && !obj.isNull("sitePrice")) obj.getDouble("sitePrice").takeIf { it > 0 } else null
+                            val cPrice = if (obj.has("cardPrice") && !obj.isNull("cardPrice")) obj.getDouble("cardPrice").takeIf { it > 0 } else null
+                            val title = obj.optString("title", "")
 
-                    val settings = webView.settings
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.blockNetworkImage = true
-                    settings.loadsImagesAutomatically = false
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-
-                    val extractJs = """
-                        (function() {
-                            var html = document.documentElement ? document.documentElement.innerHTML : '';
-                            var text = document.body ? document.body.innerText : '';
-                            if (!html || html.length < 500) {
-                                return JSON.stringify({card: null, regular: null, ready: false});
-                            }
-
-                            var cardPrice = null;
-                            var regularPrice = null;
-
-                            // 1. Поиск в JSON-структурах внутри HTML ("cardPrice":"7 880 ₽", "price":"8 756 ₽")
-                            var jsonCard = html.match(/"cardPrice"\s*:\s*"([0-9\s\u00A0\u202F]+)\s*₽"/);
-                            if (jsonCard && jsonCard[1]) {
-                                cardPrice = parseInt(jsonCard[1].replace(/[^0-9]/g, ''), 10);
-                            }
-
-                            var jsonReg = html.match(/"price"\s*:\s*"([0-9\s\u00A0\u202F]+)\s*₽"/);
-                            if (jsonReg && jsonReg[1]) {
-                                regularPrice = parseInt(jsonReg[1].replace(/[^0-9]/g, ''), 10);
-                            }
-
-                            // 2. Поиск по фразам "С банками Ozon" и "С другими банками" в HTML/тексте
-                            var cleanHtml = html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ');
-                            if (!cardPrice) {
-                                var mCard = cleanHtml.match(/([0-9][0-9\s\u00A0\u202F]{1,9})\s*₽[^0-9]{0,60}[Сс]\s*банками\s*Ozon/i);
-                                if (mCard && mCard[1]) {
-                                    cardPrice = parseInt(mCard[1].replace(/[^0-9]/g, ''), 10);
-                                }
-                            }
-                            if (!regularPrice) {
-                                var mOther = cleanHtml.match(/([0-9][0-9\s\u00A0\u202F]{1,9})\s*₽[^0-9]{0,60}[Сс]\s*другими\s*банками/i);
-                                if (mOther && mOther[1]) {
-                                    regularPrice = parseInt(mOther[1].replace(/[^0-9]/g, ''), 10);
-                                }
-                            }
-
-                            // 3. Запасной поиск по видимым ценам на экране
-                            if (!cardPrice && text) {
-                                var allMatches = text.match(/([0-9][0-9\s\u00A0\u202F]{1,9})\s*₽/g);
-                                if (allMatches && allMatches.length > 0) {
-                                    for (var i = 0; i < allMatches.length; i++) {
-                                        var num = parseInt(allMatches[i].replace(/[^0-9]/g, ''), 10);
-                                        if (num >= 300 && num < 500000) {
-                                            cardPrice = num;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (cardPrice && (!regularPrice || regularPrice < cardPrice)) {
-                                regularPrice = cardPrice;
-                            }
-
-                            var ready = (cardPrice !== null && cardPrice > 0);
-                            return JSON.stringify({
-                                card: cardPrice,
-                                regular: regularPrice,
-                                ready: ready
-                            });
-                        })();
-                    """.trimIndent()
-
-                    var attempts = 0
-                    fun pollDom() {
-                        if (finished) return
-                        attempts++
-                        webView.evaluateJavascript(extractJs) { rawResult ->
-                            if (finished) return@evaluateJavascript
-                            try {
-                                val unquoted = if (rawResult != null && rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
-                                    JSONObject("{\"v\":$rawResult}").getString("v")
+                            if (cPrice != null || sPrice != null) {
+                                val finalSite = sPrice ?: cPrice
+                                val finalCard = cPrice ?: sPrice
+                                val status = "SKU: $sku | Сайт: ${finalSite?.toInt() ?: "—"}₽ | OzonКарта: ${finalCard?.toInt() ?: "—"}₽"
+                                deferred.complete(OzonWebViewResult(finalSite, finalCard, status))
+                            } else if (attempts >= maxAttempts) {
+                                val reason = if (title.contains("Antibot", ignoreCase = true) || title.contains("Доступ", ignoreCase = true)) {
+                                    "Антибот-проверка ($title)"
                                 } else {
-                                    rawResult ?: "{}"
+                                    "Таймаут DOM ($title)"
                                 }
-                                val obj = JSONObject(unquoted)
-                                val ready = obj.optBoolean("ready", false)
-                                val card = if (obj.isNull("card")) null else obj.optDouble("card").takeIf { it > 0 }
-                                val reg = if (obj.isNull("regular")) null else obj.optDouble("regular").takeIf { it > 0 }
-
-                                if (ready || attempts >= 18) {
-                                    val cStr = card?.toInt()?.toString() ?: "—"
-                                    val rStr = reg?.toInt()?.toString() ?: "—"
-                                    val status = "SKU: $sku | Без карты: $rStr ₽ | Ozon Карта: $cStr ₽"
-                                    cleanupAndResume(OzonWebViewResult(reg ?: card, card ?: reg, status))
-                                } else {
-                                    handler.postDelayed({ pollDom() }, 350L)
-                                }
-                            } catch (e: Exception) {
-                                if (attempts >= 18) {
-                                    cleanupAndResume(OzonWebViewResult(null, null, "SKU: $sku | Ошибка разбора DOM"))
-                                } else {
-                                    handler.postDelayed({ pollDom() }, 350L)
-                                }
+                                deferred.complete(OzonWebViewResult(null, null, "SKU: $sku | $reason"))
+                            } else {
+                                mainHandler.postDelayed({ pollDom() }, 350)
+                            }
+                        } catch (e: Exception) {
+                            if (attempts >= maxAttempts) {
+                                deferred.complete(OzonWebViewResult(null, null, "SKU: $sku | Ошибка парсинга: ${e.message}"))
+                            } else {
+                                mainHandler.postDelayed({ pollDom() }, 350)
                             }
                         }
                     }
+                }
 
-                    webView.webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            handler.postDelayed({ pollDom() }, 400L)
+                webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString()?.lowercase() ?: return null
+                        if (url.endsWith(".png") || url.endsWith(".jpg") || url.endsWith(".jpeg") ||
+                            url.endsWith(".webp") || url.endsWith(".gif") || url.endsWith(".svg") ||
+                            url.endsWith(".woff2") || url.endsWith(".ttf") || url.contains("mc.yandex.ru")
+                        ) {
+                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(emptyBytes))
                         }
+                        return null
                     }
 
-                    webView.loadUrl("https://www.ozon.ru/product/$sku/")
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!isPolling && !deferred.isCompleted) {
+                            isPolling = true
+                            mainHandler.postDelayed({ pollDom() }, 350)
+                        }
+                    }
+                }
+
+                webView.loadUrl("https://www.ozon.ru/product/$sku/")
+            } catch (e: Exception) {
+                if (!deferred.isCompleted) {
+                    deferred.complete(OzonWebViewResult(null, null, "SKU: $sku | Исключение WebView: ${e.message}"))
                 }
             }
         }
-        return result ?: OzonWebViewResult(null, null, "SKU: $sku | Таймаут витрины")
+
+        val result = withTimeoutOrNull(11000L) {
+            deferred.await()
+        } ?: OzonWebViewResult(null, null, "SKU: $sku | Общий таймаут 11с")
+
+        withContext(Dispatchers.Main) {
+            try {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        return result
     }
 }

@@ -1,9 +1,10 @@
 package com.example.pricemonitor
 
 import android.content.Context
+import android.content.SharedPreferences
 
 class PrefsManager(context: Context) {
-    private val prefs = context.getSharedPreferences("mp_keys", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = context.getSharedPreferences("mow_prices_prefs", Context.MODE_PRIVATE)
 
     var ymBusinessId: String
         get() = prefs.getString("ym_business_id", "") ?: ""
@@ -24,4 +25,8 @@ class PrefsManager(context: Context) {
     var wbToken: String
         get() = prefs.getString("wb_token", "") ?: ""
         set(value) = prefs.edit().putString("wb_token", value.trim()).apply()
+
+    var isBackgroundMonitoringEnabled: Boolean
+        get() = prefs.getBoolean("bg_monitoring_enabled", true)
+        set(value) = prefs.edit().putBoolean("bg_monitoring_enabled", value).apply()
 }

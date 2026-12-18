@@ -1,6 +1,9 @@
 package com.example.pricemonitor
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -33,77 +36,91 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
+import androidx.work.*
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-private val Baner24Colors = lightColorScheme(
-    primary = Color(0xFF005BFF),
+val BrandBlue = Color(0xFF005BFF)
+val BrandLightBg = Color(0xFFF3F6FB)
+val CardSurface = Color(0xFFFFFFFF)
+
+val AppColorScheme = lightColorScheme(
+    primary = BrandBlue,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6E4FF),
-    background = Color(0xFFF2F5F9),
-    surface = Color.White,
-    surfaceVariant = Color(0xFFE8EEF5),
-    onSurface = Color(0xFF1A1C1E)
+    background = BrandLightBg,
+    surface = CardSurface,
+    surfaceVariant = Color(0xFFE7EDF6),
+    onSurface = Color(0xFF14181F)
 )
 
-private val AppTypography = Typography(
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 21.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp
-    )
+val AppTypography = Typography(
+    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 20.sp),
+    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 21.sp),
+    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 15.sp),
+    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp),
+    labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 12.sp)
 )
+
+fun playSyncSuccessSound() {
+    runCatching {
+        val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+        toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 200)
+    }
+}
 
 class MainActivity : ComponentActivity() {
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
 
-        val workRequest = PeriodicWorkRequestBuilder<PriceCheckWorker>(30, TimeUnit.MINUTES).build()
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            "mp_price_monitor",
-            ExistingPeriodicWorkPolicy.KEEP,
-            workRequest
-        )
+        val prefs = PrefsManager(this)
+        updateBackgroundWorker(this, prefs.isBackgroundMonitoringEnabled)
 
         setContent {
             MaterialTheme(
-                colorScheme = Baner24Colors,
+                colorScheme = AppColorScheme,
                 typography = AppTypography
             ) {
-                AppNavigation()
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    AppNavigation()
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val WORK_NAME = "PriceMonitorPeriodicWork"
+
+        fun updateBackgroundWorker(context: android.content.Context, enabled: Boolean) {
+            val workManager = WorkManager.getInstance(context)
+            if (enabled) {
+                val workRequest = PeriodicWorkRequestBuilder<PriceCheckWorker>(30, TimeUnit.MINUTES)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build()
+                workManager.enqueueUniquePeriodicWork(
+                    WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    workRequest
+                )
+            } else {
+                workManager.cancelUniqueWork(WORK_NAME)
             }
         }
     }
@@ -113,88 +130,67 @@ class MainActivity : ComponentActivity() {
 fun AppNavigation() {
     val navController = rememberNavController()
     val context = LocalContext.current
-    val repo = remember { PriceRepository(context) }
-    val products by repo.productsFlow.collectAsState(initial = emptyList())
+    val repository = remember { PriceRepository(context) }
 
     NavHost(navController = navController, startDestination = "list") {
-        composable("list") {
-            ProductListScreen(
-                products = products,
-                repo = repo,
-                onOpenSettings = { navController.navigate("settings") },
-                onSelectProduct = { vendorCode -> navController.navigate("detail/$vendorCode") }
-            )
-        }
-        composable("settings") {
-            SettingsScreen(onBack = { navController.popBackStack() })
-        }
+        composable("list") { ProductListScreen(navController, repository) }
+        composable("settings") { SettingsScreen(navController) }
         composable("detail/{vendorCode}") { backStackEntry ->
             val code = backStackEntry.arguments?.getString("vendorCode") ?: ""
-            val product = products.find { it.vendorCode == code }
-            if (product != null) {
-                ProductDetailScreen(
-                    product = product,
-                    repo = repo,
-                    onBack = { navController.popBackStack() }
-                )
-            }
+            ProductDetailScreen(navController, repository, code)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProductListScreen(
-    products: List<UnifiedProduct>,
-    repo: PriceRepository,
-    onOpenSettings: () -> Unit,
-    onSelectProduct: (String) -> Unit
-) {
-    val context = LocalContext.current
+fun ProductListScreen(navController: NavController, repository: PriceRepository) {
+    val products by repository.productsFlow.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var isLoading by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
 
-    val filteredProducts = products.filter {
-        it.name.contains(searchQuery, ignoreCase = true) || it.vendorCode.contains(searchQuery, ignoreCase = true)
+    val filteredProducts = remember(products, searchQuery) {
+        if (searchQuery.isBlank()) products
+        else products.filter {
+            it.name.contains(searchQuery, ignoreCase = true) || it.vendorCode.contains(searchQuery, ignoreCase = true)
+        }
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("БАНЕР24 • Цены МП") },
+                title = { Text("БАНЕР24 • Цены МП", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
+                    containerColor = BrandBlue,
                     titleContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
                 actions = {
-                    IconButton(
-                        enabled = !isLoading,
-                        onClick = {
-                            scope.launch {
-                                isLoading = true
-                                progressText = "Запуск синхронизации..."
-                                try {
-                                    repo.syncAllMarketplaces(useWebView = true) { msg ->
-                                        progressText = msg
-                                    }
-                                    Toast.makeText(context, "Цены успешно обновлены", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                                } finally {
-                                    isLoading = false
-                                    progressText = ""
+                    IconButton(onClick = {
+                        scope.launch {
+                            isLoading = true
+                            progressText = "Подключение к маркетплейсам..."
+                            try {
+                                repository.syncAllMarketplaces(useWebView = true) { status ->
+                                    progressText = status
                                 }
+                                playSyncSuccessSound()
+                                Toast.makeText(context, "Цены и витрина Ozon обновлены", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                            } finally {
+                                isLoading = false
+                                progressText = ""
                             }
                         }
-                    ) {
+                    }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Обновить")
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Настройки API")
+                    IconButton(onClick = { navController.navigate("settings") }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Настройки")
                     }
                 }
             )
@@ -202,13 +198,13 @@ fun ProductListScreen(
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandBlue)
                 if (progressText.isNotEmpty()) {
                     Text(
                         text = progressText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandBlue,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -218,23 +214,17 @@ fun ProductListScreen(
                 onValueChange = { searchQuery = it },
                 label = { Text("Поиск по артикулу или названию") },
                 shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White
-                ),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 singleLine = true
             )
 
-            if (filteredProducts.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Нет товаров. Настройте ключи API и нажмите обновить.")
-                }
-            } else {
-                LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                    items(filteredProducts) { item ->
-                        ProductCard(item = item, onClick = { onSelectProduct(item.vendorCode) })
-                    }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filteredProducts, key = { it.vendorCode }) { item ->
+                    ProductCard(item = item, onClick = { navController.navigate("detail/${item.vendorCode}") })
                 }
             }
         }
@@ -243,66 +233,67 @@ fun ProductListScreen(
 
 @Composable
 fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
-    val threshold = item.minBuyerPriceThreshold
+    val threshold = item.minBuyerPriceThreshold ?: 0.0
+    val isYmAlert = threshold > 0 && (item.ymBuyerPrice ?: Double.MAX_VALUE) < threshold
+    val isOzonAlert = threshold > 0 && (item.ozonBuyerPrice ?: Double.MAX_VALUE) < threshold
+    val isWbAlert = threshold > 0 && (item.wbBuyerPrice ?: Double.MAX_VALUE) < threshold
+
     Card(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = item.name,
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 2
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            val skuHint = item.ozonSku?.let { " • SKU: $it" } ?: ""
-            Text(
-                text = "Арт: ${item.vendorCode}$skuHint",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.Gray,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Арт: ${item.vendorCode}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (item.ozonSku != null) {
+                    Text(
+                        text = " • SKU: ${item.ozonSku}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
 
             MarketplacePriceRow(
                 logoResId = R.drawable.ic_logo_ym,
                 contentDesc = "Яндекс Маркет",
-                rowBgColor = Color(0xFFFFF8E1),
                 basePrice = item.ymPrice,
                 buyerPrice = item.ymBuyerPrice,
-                threshold = threshold
+                isAlert = isYmAlert,
+                normalRowBg = Color(0xFFFFF8DC)
             )
             Spacer(modifier = Modifier.height(6.dp))
-
             MarketplacePriceRow(
                 logoResId = R.drawable.ic_logo_ozon,
                 contentDesc = "Ozon",
-                rowBgColor = Color(0xFFE3F2FD),
                 basePrice = item.ozonPrice,
                 buyerPrice = item.ozonBuyerPrice,
-                threshold = threshold
+                isAlert = isOzonAlert,
+                normalRowBg = Color(0xFFEAF2FF)
             )
             Spacer(modifier = Modifier.height(6.dp))
-
             MarketplacePriceRow(
                 logoResId = R.drawable.ic_logo_wb,
                 contentDesc = "Wildberries",
-                rowBgColor = Color(0xFFF3E5F5),
                 basePrice = item.wbPrice,
                 buyerPrice = item.wbBuyerPrice,
-                threshold = threshold
+                isAlert = isWbAlert,
+                normalRowBg = Color(0xFFF6EAFF)
             )
-
-            if (threshold != null) {
-                Text(
-                    text = "Порог уведомления: ${threshold.toInt()} ₽",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
         }
     }
 }
@@ -311,166 +302,251 @@ fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
 fun MarketplacePriceRow(
     logoResId: Int,
     contentDesc: String,
-    rowBgColor: Color,
     basePrice: Double?,
     buyerPrice: Double?,
-    threshold: Double?
+    isAlert: Boolean,
+    normalRowBg: Color
 ) {
-    val isAlert = threshold != null && buyerPrice != null && buyerPrice < threshold
-    val finalBg = if (isAlert) Color(0xFFFFEBEE) else rowBgColor
+    val rowBg = if (isAlert) Color(0xFFFFE5E5) else normalRowBg
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(finalBg)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(8.dp))
+            .background(rowBg)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Image(
             painter = painterResource(id = logoResId),
             contentDescription = contentDesc,
-            modifier = Modifier.height(24.dp).width(92.dp)
+            modifier = Modifier.height(22.dp).width(92.dp)
         )
-        val baseStr = basePrice?.toInt()?.let { "$it ₽" } ?: "—"
-        val buyerStr = buyerPrice?.toInt()?.let { "(пок: $it ₽)" } ?: ""
-        Text(
-            text = "$baseStr $buyerStr",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (isAlert) FontWeight.Bold else FontWeight.SemiBold,
-            color = if (isAlert) Color(0xFFD32F2F) else Color(0xFF1A1C1E)
-        )
+        if (basePrice != null) {
+            val buyerStr = buyerPrice?.toInt()?.toString() ?: "—"
+            Text(
+                text = "${basePrice.toInt()} ₽ (пок: $buyerStr ₽)",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isAlert) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold
+            )
+        } else {
+            Text(text = "—", style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: () -> Unit) {
+fun SettingsScreen(navController: NavController) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val prefs = remember { PrefsManager(context) }
 
-    var ymInput by remember { mutableStateOf(product.ymPrice?.toInt()?.toString() ?: "") }
-    var ozonInput by remember { mutableStateOf(product.ozonPrice?.toInt()?.toString() ?: "") }
-    var wbInput by remember { mutableStateOf(product.wbPrice?.toInt()?.toString() ?: "") }
-    var thresholdInput by remember { mutableStateOf(product.minBuyerPriceThreshold?.toInt()?.toString() ?: "") }
+    var ymBiz by remember { mutableStateOf(prefs.ymBusinessId) }
+    var ymKey by remember { mutableStateOf(prefs.ymApiKey) }
+    var ozClient by remember { mutableStateOf(prefs.ozonClientId) }
+    var ozKey by remember { mutableStateOf(prefs.ozonApiKey) }
+    var wbTok by remember { mutableStateOf(prefs.wbToken) }
+    var bgEnabled by remember { mutableStateOf(prefs.isBackgroundMonitoringEnabled) }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Редактирование цен") },
+                title = { Text("Настройки API и фона") },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
+                    containerColor = BrandBlue,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
+                    IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }
             )
         }
     ) { padding ->
         Column(
-            modifier = Modifier
-                .padding(padding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            modifier = Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Фоновый мониторинг цен",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (bgEnabled) "Включён (проверка каждые 30 мин)" else "Выключен (только вручную)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = bgEnabled,
+                        onCheckedChange = { checked ->
+                            bgEnabled = checked
+                            prefs.isBackgroundMonitoringEnabled = checked
+                            MainActivity.updateBackgroundWorker(context, checked)
+                            val msg = if (checked) "Фоновый мониторинг включён" else "Фоновый мониторинг отключён"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = BrandBlue)
+                    )
+                }
+            }
+
+            Divider()
+
+            Text("Яндекс Маркет", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            OutlinedTextField(value = ymBiz, onValueChange = { ymBiz = it }, label = { Text("Business ID") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = ymKey, onValueChange = { ymKey = it }, label = { Text("Api-Key (OAuth / Токен)") }, modifier = Modifier.fillMaxWidth())
+
+            Divider()
+            Text("Ozon Seller", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            OutlinedTextField(value = ozClient, onValueChange = { ozClient = it }, label = { Text("Client-Id") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = ozKey, onValueChange = { ozKey = it }, label = { Text("Api-Key") }, modifier = Modifier.fillMaxWidth())
+
+            Divider()
+            Text("Wildberries", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            OutlinedTextField(value = wbTok, onValueChange = { wbTok = it }, label = { Text("Токен Стандарт (Цены и скидки)") }, modifier = Modifier.fillMaxWidth())
+
+            Button(
+                onClick = {
+                    prefs.ymBusinessId = ymBiz
+                    prefs.ymApiKey = ymKey
+                    prefs.ozonClientId = ozClient
+                    prefs.ozonApiKey = ozKey
+                    prefs.wbToken = wbTok
+                    Toast.makeText(context, "Ключи сохранены", Toast.LENGTH_SHORT).show()
+                    navController.popBackStack()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Сохранить настройки", fontSize = 16.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProductDetailScreen(navController: NavController, repository: PriceRepository, vendorCode: String) {
+    val products by repository.productsFlow.collectAsState(initial = emptyList())
+    val product = products.find { it.vendorCode == vendorCode } ?: return
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var ymInput by remember(product.ymPrice) { mutableStateOf(product.ymPrice?.toInt()?.toString() ?: "") }
+    var ozonInput by remember(product.ozonPrice) { mutableStateOf(product.ozonPrice?.toInt()?.toString() ?: "") }
+    var wbInput by remember(product.wbPrice) { mutableStateOf(product.wbPrice?.toInt()?.toString() ?: "") }
+    var thresholdInput by remember(product.minBuyerPriceThreshold) { mutableStateOf(product.minBuyerPriceThreshold?.toInt()?.toString() ?: "") }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Редактирование: ${product.vendorCode}") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = BrandBlue,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                ),
+                navigationIcon = {
+                    IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.Default.ArrowBack, "Назад") }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(product.name, style = MaterialTheme.typography.titleMedium)
-            Text("Артикул: ${product.vendorCode}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
 
-            MarketplaceEditBlock(
-                title = "Яндекс Маркет (для пок: ${product.ymBuyerPrice?.toInt() ?: "—"} ₽)",
-                value = ymInput,
-                onValueChange = { ymInput = it },
-                enabled = product.ymPrice != null,
-                onSave = {
-                    val price = ymInput.toDoubleOrNull() ?: return@MarketplaceEditBlock
-                    scope.launch {
-                        runCatching { repo.updateYmPrice(product.vendorCode, price) }
-                            .onSuccess { Toast.makeText(context, "Цена ЯМ отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.message}", Toast.LENGTH_LONG).show() }
-                    }
-                }
-            )
-
-            MarketplaceEditBlock(
-                title = "Ozon (Ozon Карта: ${product.ozonBuyerPrice?.toInt() ?: "—"} ₽)",
-                value = ozonInput,
-                onValueChange = { ozonInput = it },
-                enabled = product.ozonProductId != null,
-                onSave = {
-                    val price = ozonInput.toDoubleOrNull() ?: return@MarketplaceEditBlock
-                    val pid = product.ozonProductId ?: return@MarketplaceEditBlock
-                    scope.launch {
-                        runCatching { repo.updateOzonPrice(product.vendorCode, pid, price) }
-                            .onSuccess { Toast.makeText(context, "Цена Ozon отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.message}", Toast.LENGTH_LONG).show() }
-                    }
-                }
-            )
-
-            MarketplaceEditBlock(
-                title = "Wildberries (для пок: ${product.wbBuyerPrice?.toInt() ?: "—"} ₽)",
-                value = wbInput,
-                onValueChange = { wbInput = it },
-                enabled = product.wbNmId != null,
-                onSave = {
-                    val price = wbInput.toDoubleOrNull() ?: return@MarketplaceEditBlock
-                    val nmId = product.wbNmId ?: return@MarketplaceEditBlock
-                    scope.launch {
-                        runCatching { repo.updateWbPrice(product.vendorCode, nmId, price) }
-                            .onSuccess { Toast.makeText(context, "Цена WB отправлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка WB: ${it.message}", Toast.LENGTH_LONG).show() }
-                    }
-                }
-            )
-
-            HorizontalDivider()
-
-            Text("Контроль снижения цены площадкой", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = thresholdInput,
                 onValueChange = { thresholdInput = it },
-                label = { Text("Минимальный порог цены покупателя (₽)") },
+                label = { Text("Порог уведомления (мин. цена покупателя, ₽)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White
-                ),
                 modifier = Modifier.fillMaxWidth()
             )
             Button(
                 onClick = {
                     scope.launch {
-                        repo.saveThreshold(product.vendorCode, thresholdInput.toDoubleOrNull())
+                        repository.saveThreshold(vendorCode, thresholdInput.toDoubleOrNull())
                         Toast.makeText(context, "Порог сохранен", Toast.LENGTH_SHORT).show()
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Сохранить порог уведомления")
+            ) { Text("Сохранить порог уведомления") }
+
+            Divider()
+
+            PriceEditRow("Яндекс Маркет (₽)", ymInput, { ymInput = it }) {
+                val p = ymInput.toDoubleOrNull() ?: return@PriceEditRow
+                scope.launch {
+                    runCatching { repository.updateYmPrice(vendorCode, p) }
+                        .onSuccess { Toast.makeText(context, "Цена ЯМ обновлена", Toast.LENGTH_SHORT).show() }
+                        .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.message}", Toast.LENGTH_LONG).show() }
+                }
             }
 
-            val debugText = product.ozonRawDebug ?: ""
-            if (debugText.isNotEmpty()) {
-                HorizontalDivider()
-                Text("Диагностика Ozon (WebView и API):", style = MaterialTheme.typography.titleMedium)
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+            if (product.ozonProductId != null) {
+                PriceEditRow("Ozon (₽)", ozonInput, { ozonInput = it }) {
+                    val p = ozonInput.toDoubleOrNull() ?: return@PriceEditRow
+                    scope.launch {
+                        runCatching { repository.updateOzonPrice(vendorCode, product.ozonProductId, p) }
+                            .onSuccess { Toast.makeText(context, "Цена Ozon обновлена", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.message}", Toast.LENGTH_LONG).show() }
+                    }
+                }
+            }
+
+            if (product.wbNmId != null) {
+                PriceEditRow("Wildberries (₽)", wbInput, { wbInput = it }) {
+                    val p = wbInput.toDoubleOrNull() ?: return@PriceEditRow
+                    scope.launch {
+                        runCatching { repository.updateWbPrice(vendorCode, product.wbNmId, p) }
+                            .onSuccess { Toast.makeText(context, "Цена WB обновлена", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка WB: ${it.message}", Toast.LENGTH_LONG).show() }
+                    }
+                }
+            }
+
+            val debugData = product.ozonRawDebug
+            if (!debugData.isNullOrEmpty()) {
+                Divider()
+                Text(
+                    "Диагностика (WebView и API):",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BrandBlue
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1E222A))
+                        .padding(10.dp)
                 ) {
                     Text(
-                        text = debugText,
-                        color = Color(0xFF81C784),
+                        text = debugData,
+                        color = Color(0xFF8CE99A),
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(12.dp)
+                        fontFamily = FontFamily.Monospace
                     )
                 }
             }
@@ -479,101 +555,18 @@ fun ProductDetailScreen(product: UnifiedProduct, repo: PriceRepository, onBack: 
 }
 
 @Composable
-fun MarketplaceEditBlock(
-    title: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    enabled: Boolean,
-    onSave: () -> Unit
-) {
-    Column {
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White
-                ),
-                modifier = Modifier.weight(1f),
-                singleLine = true
-            )
-            Button(onClick = onSave, enabled = enabled, shape = RoundedCornerShape(12.dp)) {
-                Text("Применить")
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    val prefs = remember { PrefsManager(context) }
-
-    var ymBiz by remember { mutableStateOf(prefs.ymBusinessId) }
-    var ymKey by remember { mutableStateOf(prefs.ymApiKey) }
-    var ozonId by remember { mutableStateOf(prefs.ozonClientId) }
-    var ozonKey by remember { mutableStateOf(prefs.ozonApiKey) }
-    var wbToken by remember { mutableStateOf(prefs.wbToken) }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text("Настройки API ключей") },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .padding(padding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("Яндекс Маркет", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = ymBiz, onValueChange = { ymBiz = it }, label = { Text("Business ID") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = ymKey, onValueChange = { ymKey = it }, label = { Text("Api-Key") }, modifier = Modifier.fillMaxWidth())
-
-            HorizontalDivider()
-            Text("Ozon Seller", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = ozonId, onValueChange = { ozonId = it }, label = { Text("Client-Id") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = ozonKey, onValueChange = { ozonKey = it }, label = { Text("Api-Key") }, modifier = Modifier.fillMaxWidth())
-
-            HorizontalDivider()
-            Text("Wildberries", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = wbToken, onValueChange = { wbToken = it }, label = { Text("Токен (категория Цены и скидки)") }, modifier = Modifier.fillMaxWidth())
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    prefs.ymBusinessId = ymBiz
-                    prefs.ymApiKey = ymKey
-                    prefs.ozonClientId = ozonId
-                    prefs.ozonApiKey = ozonKey
-                    prefs.wbToken = wbToken
-                    Toast.makeText(context, "Ключи сохранены", Toast.LENGTH_SHORT).show()
-                    onBack()
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Сохранить настройки")
-            }
-        }
+fun PriceEditRow(label: String, value: String, onValueChange: (String) -> Unit, onSave: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.weight(1f)
+        )
+        Button(
+            onClick = onSave,
+            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
+        ) { Text("Применить") }
     }
 }
