@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -36,12 +38,14 @@ object OzonWebViewFetcher {
         if (skuList.isEmpty()) return@coroutineScope emptyMap()
 
         val results = mutableMapOf<Long, OzonWebViewResult>()
-        val semaphore = Semaphore(5)
+        val semaphore = Semaphore(2)
         var completed = 0
 
         val jobs = skuList.map { sku ->
             async(Dispatchers.Default) {
                 semaphore.withPermit {
+                    // небольшая случайная пауза: частые одновременные загрузки провоцируют антибот
+                    delay((300L..900L).random())
                     val res = fetchSingleSku(context, sku)
                     synchronized(results) {
                         results[sku] = res
@@ -59,10 +63,11 @@ object OzonWebViewFetcher {
             r == null || (r.sitePrice == null && r.cardPrice == null)
         }
         if (failedSkus.isNotEmpty()) {
-            val retrySemaphore = Semaphore(2)
+            val retrySemaphore = Semaphore(1)
             failedSkus.map { sku ->
                 async(Dispatchers.Default) {
                     retrySemaphore.withPermit {
+                        delay((800L..1600L).random())
                         val retryRes = fetchSingleSku(context, sku)
                         if (retryRes.sitePrice != null || retryRes.cardPrice != null) {
                             synchronized(results) {
@@ -101,6 +106,8 @@ object OzonWebViewFetcher {
                         handler.post { finish(OzonWebViewResult(null, null, "Отменено")) }
                     }
 
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
                     webView.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -226,6 +233,13 @@ object OzonWebViewFetcher {
                                                     debugStatus = "SKU $sku: Сайт=${finalSite?.toInt()}₽ | OzonКарта=${finalCard?.toInt()}₽ [${json.optString("src", "")}]\nТекст: ${json.optString("snippet", "")}"
                                                 )
                                             )
+                                            return@evaluateJavascript
+                                        }
+                                        val blockedTitle = title.contains("нет соединения", true) ||
+                                            title.contains("доступ ограничен", true) ||
+                                            title.contains("antibot", true)
+                                        if (blockedTitle && attempts >= 5) {
+                                            finish(OzonWebViewResult(null, null, "SKU $sku: Ozon не пускает скрытый браузер («$title»). Настройки → «Пройти проверку на сайтах»"))
                                             return@evaluateJavascript
                                         }
                                         if (attempts >= 20) {

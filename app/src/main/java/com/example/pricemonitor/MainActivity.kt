@@ -135,6 +135,7 @@ fun AppNavigation() {
     NavHost(navController = navController, startDestination = "list") {
         composable("list") { ProductListScreen(navController, repository) }
         composable("settings") { SettingsScreen(navController) }
+        composable("sitecheck") { SiteCheckScreen(navController) }
         composable("detail/{vendorCode}") { backStackEntry ->
             val code = backStackEntry.arguments?.getString("vendorCode") ?: ""
             ProductDetailScreen(navController, repository, code)
@@ -239,9 +240,10 @@ fun ProductListScreen(navController: NavController, repository: PriceRepository)
 @Composable
 fun ProductCard(item: UnifiedProduct, onClick: () -> Unit) {
     val threshold = item.minBuyerPriceThreshold ?: 0.0
-    val isYmAlert = threshold > 0 && (item.ymBuyerPrice ?: Double.MAX_VALUE) < threshold
-    val isOzonAlert = threshold > 0 && (item.ozonBuyerPrice ?: Double.MAX_VALUE) < threshold
-    val isWbAlert = threshold > 0 && (item.wbBuyerPrice ?: Double.MAX_VALUE) < threshold
+    // если цена витрины неизвестна, сравниваем с ценой API (витринная она не выше)
+    val isYmAlert = threshold > 0 && ((item.ymBuyerPrice ?: item.ymPrice) ?: Double.MAX_VALUE) < threshold
+    val isOzonAlert = threshold > 0 && ((item.ozonBuyerPrice ?: item.ozonPrice) ?: Double.MAX_VALUE) < threshold
+    val isWbAlert = threshold > 0 && ((item.wbBuyerPrice ?: item.wbPrice) ?: Double.MAX_VALUE) < threshold
 
     Card(
         modifier = Modifier.fillMaxWidth().clickable { onClick() },
@@ -329,11 +331,11 @@ fun MarketplacePriceRow(
             modifier = Modifier.height(22.dp).width(92.dp)
         )
         // Перед скобками — фактическая цена с картой маркетплейса, в скобках — цена продавца по API
-        val mainPrice = buyerPrice ?: basePrice
-        if (mainPrice != null) {
-            val apiStr = basePrice?.toInt()?.toString() ?: "—"
+        if (buyerPrice != null || basePrice != null) {
+            val mainStr = buyerPrice?.let { "${it.toInt()} ₽" } ?: "—"
+            val apiStr = basePrice?.let { "${it.toInt()} ₽" } ?: "—"
             Text(
-                text = "${mainPrice.toInt()} ₽ ($apiStr ₽)",
+                text = "$mainStr ($apiStr)",
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isAlert) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold
@@ -439,6 +441,16 @@ fun SettingsScreen(navController: NavController) {
                     colors = SwitchDefaults.colors(checkedTrackColor = BrandBlue)
                 )
             }
+
+            OutlinedButton(
+                onClick = { navController.navigate("sitecheck") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Пройти проверку на сайтах (Ozon / Маркет)") }
+            Text(
+                text = "Если Ozon или Яндекс Маркет блокируют загрузку цен с витрины (капча, «нет соединения»), откройте сайт здесь и пройдите проверку один раз.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Divider()
 

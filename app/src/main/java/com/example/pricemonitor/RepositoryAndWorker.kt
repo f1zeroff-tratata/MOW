@@ -363,7 +363,7 @@ class PriceRepository(private val context: Context) {
                 // Прошлая цена «с витрины» (отличается от цены API) не затирается при сбое WebView.
                 val oldIsStorefront = old != null && old.ymBuyerPrice != null && old.ymBuyerPrice != old.ymPrice
                 val cachedBuyer = if (oldIsStorefront) old?.ymBuyerPrice else null
-                val buyer = sf?.price ?: cachedBuyer ?: apiPrice
+                val buyer = sf?.price ?: cachedBuyer   // null — цена витрины неизвестна
 
                 val debug = buildString {
                     append("Кабинет (basicPrice): ${fmtPrice(cabinetPrice)}")
@@ -383,7 +383,7 @@ class PriceRepository(private val context: Context) {
                             sf != null && sf.price != null -> sf.debugStatus
                             sf != null -> "не получена — ${sf.debugStatus}"
                             cachedBuyer != null -> "кэш ${fmtPrice(cachedBuyer)}"
-                            else -> "не запрашивалась (показана цена API)"
+                            else -> "не запрашивалась"
                         }
                     )
                     append("\nМаркет SKU: ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
@@ -446,7 +446,7 @@ class PriceRepository(private val context: Context) {
                 val cachedBuyer = if (oldIsStorefront) old?.ozonBuyerPrice else null
 
                 // Перед скобками: цена с картой Ozon (если карточка не показывает карту — обычная цена)
-                val finalBuyerPrice = wvRes?.cardPrice ?: wvRes?.sitePrice ?: cachedBuyer ?: apiPrice
+                val finalBuyerPrice = wvRes?.cardPrice ?: wvRes?.sitePrice ?: cachedBuyer   // null — цена витрины неизвестна
 
                 val apiLine = "API: price=${fmtPrice(priceObj?.dbl("price"))}, " +
                     "old_price=${fmtPrice(priceObj?.dbl("old_price"))}, " +
@@ -481,7 +481,7 @@ class PriceRepository(private val context: Context) {
                 val size = good.sizes?.firstOrNull()
                 val basePrice = size?.price
                 val discounted = size?.discountedPrice ?: basePrice
-                val buyerPrice = publicPrices[good.nmID] ?: size?.clubDiscountedPrice ?: discounted
+                val buyerPrice = publicPrices[good.nmID] ?: size?.clubDiscountedPrice
                 mergedMap[code] = current.copy(
                     wbNmId = good.nmID,
                     wbPrice = discounted,
@@ -523,7 +523,7 @@ class PriceRepository(private val context: Context) {
             throw IllegalStateException("Яндекс Маркет вернул статус $status")
         }
         dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(ymPrice = newPrice, ymBuyerPrice = newPrice))
+            dao.updateProduct(it.copy(ymPrice = newPrice, ymBuyerPrice = if (it.ymBuyerPrice == it.ymPrice) null else it.ymBuyerPrice))
         }
     }
 
@@ -543,13 +543,12 @@ class PriceRepository(private val context: Context) {
         }
         dao.getProductByCode(vendorCode)?.let { p ->
             // Витринную цену (WebView) не трогаем — она обновится при следующей синхронизации.
-            val buyerIsFallback = p.ozonBuyerPrice == null || p.ozonBuyerPrice == p.ozonPrice
             val apiFollowsEditable = p.ozonPrice == null || p.ozonPrice == p.ozonSellerPrice
             dao.updateProduct(
                 p.copy(
                     ozonSellerPrice = newPrice,
                     ozonPrice = if (apiFollowsEditable) newPrice else p.ozonPrice,
-                    ozonBuyerPrice = if (buyerIsFallback) newPrice else p.ozonBuyerPrice
+                    ozonBuyerPrice = if (p.ozonBuyerPrice == p.ozonPrice) null else p.ozonBuyerPrice
                 )
             )
         }
@@ -578,12 +577,11 @@ class PriceRepository(private val context: Context) {
 
         val newDiscounted = Math.round(basePrice * (1.0 - discount / 100.0)).toDouble()
         product?.let { p ->
-            val followBuyer = p.wbBuyerPrice == null || p.wbBuyerPrice == p.wbPrice
             dao.updateProduct(
                 p.copy(
                     wbPrice = newDiscounted,
                     wbBasePrice = basePrice.toDouble(),
-                    wbBuyerPrice = if (followBuyer) newDiscounted else p.wbBuyerPrice
+                    wbBuyerPrice = p.wbBuyerPrice
                 )
             )
         }
@@ -651,9 +649,9 @@ class PriceCheckWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 }
 
                 val drops = mutableListOf<String>()
-                product.ymBuyerPrice?.takeIf { it < threshold }?.let { drops.add("ЯМ: ${it.toInt()}₽") }
-                product.ozonBuyerPrice?.takeIf { it < threshold }?.let { drops.add("Ozon: ${it.toInt()}₽") }
-                product.wbBuyerPrice?.takeIf { it < threshold }?.let { drops.add("WB: ${it.toInt()}₽") }
+                (product.ymBuyerPrice ?: product.ymPrice)?.takeIf { it < threshold }?.let { drops.add("ЯМ: ${it.toInt()}₽") }
+                (product.ozonBuyerPrice ?: product.ozonPrice)?.takeIf { it < threshold }?.let { drops.add("Ozon: ${it.toInt()}₽") }
+                (product.wbBuyerPrice ?: product.wbPrice)?.takeIf { it < threshold }?.let { drops.add("WB: ${it.toInt()}₽") }
 
                 val signature = if (drops.isEmpty()) null else drops.joinToString("|")
                 // Уведомляем только при изменении ситуации, а не каждые 30 минут.

@@ -4,12 +4,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -43,12 +45,13 @@ object YmWebViewFetcher {
         if (pages.isEmpty()) return@coroutineScope emptyMap()
 
         val results = mutableMapOf<String, YmWebViewResult>()
-        val semaphore = Semaphore(3)
+        val semaphore = Semaphore(1)
         var completed = 0
 
         pages.map { page ->
             async(Dispatchers.Default) {
                 semaphore.withPermit {
+                    delay((500L..1200L).random())
                     val res = fetchSingle(context, page)
                     synchronized(results) {
                         results[page.offerId] = res
@@ -86,6 +89,8 @@ object YmWebViewFetcher {
                         handler.post { finish(YmWebViewResult(null, "Отменено")) }
                     }
 
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
                     webView.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -148,7 +153,7 @@ object YmWebViewFetcher {
                                         val snippet = json.optString("snippet", "")
 
                                         if (json.optBoolean("blocked", false)) {
-                                            finish(YmWebViewResult(null, "Маркет показал капчу/проверку ($title)"))
+                                            finish(YmWebViewResult(null, "Маркет показал капчу/проверку ($title). Настройки → «Пройти проверку на сайтах»"))
                                             return@evaluateJavascript
                                         }
                                         // цену «с Пэй» ждём до конца попыток, но принимаем и первую найденную
