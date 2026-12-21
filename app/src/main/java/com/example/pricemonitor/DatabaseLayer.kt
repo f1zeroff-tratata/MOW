@@ -2,6 +2,8 @@ package com.example.pricemonitor
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "products")
@@ -18,7 +20,16 @@ data class UnifiedProduct(
     val wbPrice: Double? = null,
     val wbBuyerPrice: Double? = null,
     val minBuyerPriceThreshold: Double? = null,
-    val ozonRawDebug: String? = null
+    val ozonRawDebug: String? = null,
+    // --- добавлено в версии БД 4 ---
+    /** Цена продавца Ozon (поле price из API) — именно её можно менять через API. */
+    val ozonSellerPrice: Double? = null,
+    /** Базовая цена WB до скидки продавца. */
+    val wbBasePrice: Double? = null,
+    /** Скидка продавца WB, % — сохраняется при изменении цены. */
+    val wbDiscount: Int? = null,
+    /** Подпись последнего отправленного уведомления (защита от повторов). */
+    val lastAlertSignature: String? = null
 )
 
 @Dao
@@ -39,7 +50,16 @@ interface ProductDao {
     suspend fun updateProduct(product: UnifiedProduct)
 }
 
-@Database(entities = [UnifiedProduct::class], version = 3, exportSchema = false)
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE products ADD COLUMN ozonSellerPrice REAL")
+        db.execSQL("ALTER TABLE products ADD COLUMN wbBasePrice REAL")
+        db.execSQL("ALTER TABLE products ADD COLUMN wbDiscount INTEGER")
+        db.execSQL("ALTER TABLE products ADD COLUMN lastAlertSignature TEXT")
+    }
+}
+
+@Database(entities = [UnifiedProduct::class], version = 4, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
 
@@ -48,11 +68,17 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                Room.databaseBuilder(
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "price_monitor_db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    // Миграция 3 -> 4 сохраняет пороги уведомлений; полный сброс остаётся
+                    // только для совсем старых версий схемы.
+                    .addMigrations(MIGRATION_3_4)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

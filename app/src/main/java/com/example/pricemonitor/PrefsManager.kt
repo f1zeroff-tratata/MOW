@@ -29,4 +29,9 @@ class PrefsManager(context: Context) {
     var isBackgroundMonitoringEnabled: Boolean
         get() = prefs.getBoolean("bg_monitoring_enabled", true)
         set(value) = prefs.edit().putBoolean("bg_monitoring_enabled", value).apply()
+
+    /** Проверять витрину Ozon через WebView и в фоне (только для товаров с заданным порогом). */
+    var bgOzonWebViewEnabled: Boolean
+        get() = prefs.getBoolean("bg_ozon_webview_enabled", false)
+        set(value) = prefs.edit().putBoolean("bg_ozon_webview_enabled", value).apply()
 }

@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
                     .build()
                 workManager.enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     workRequest
                 )
             } else {
@@ -174,13 +174,18 @@ fun ProductListScreen(navController: NavController, repository: PriceRepository)
                             isLoading = true
                             progressText = "Подключение к маркетплейсам..."
                             try {
-                                repository.syncAllMarketplaces(useWebView = true) { status ->
+                                val syncResult = repository.syncAllMarketplaces(useWebView = true) { status ->
                                     progressText = status
                                 }
-                                playSyncSuccessSound()
-                                Toast.makeText(context, "Цены и витрина Ozon обновлены", Toast.LENGTH_SHORT).show()
+                                if (syncResult.successfulSources > 0) playSyncSuccessSound()
+                                if (syncResult.errors.isEmpty()) {
+                                    Toast.makeText(context, "Цены и витрина Ozon обновлены", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val prefix = if (syncResult.successfulSources > 0) "Обновлено частично:\n" else "Не удалось обновить:\n"
+                                    Toast.makeText(context, prefix + syncResult.errors.joinToString("\n"), Toast.LENGTH_LONG).show()
+                                }
                             } catch (e: Exception) {
-                                Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "Ошибка: ${e.friendlyMessage()}", Toast.LENGTH_LONG).show()
                             } finally {
                                 isLoading = false
                                 progressText = ""
@@ -349,6 +354,7 @@ fun SettingsScreen(navController: NavController) {
     var ozKey by remember { mutableStateOf(prefs.ozonApiKey) }
     var wbTok by remember { mutableStateOf(prefs.wbToken) }
     var bgEnabled by remember { mutableStateOf(prefs.isBackgroundMonitoringEnabled) }
+    var bgWebView by remember { mutableStateOf(prefs.bgOzonWebViewEnabled) }
 
     Scaffold(
         topBar = {
@@ -407,6 +413,30 @@ fun SettingsScreen(navController: NavController) {
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Витрина Ozon в фоне", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Проверять цену на сайте Ozon (WebView) при фоновой проверке — только для товаров с заданным порогом. Экспериментально, расходует трафик и батарею.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = bgWebView,
+                    onCheckedChange = { checked ->
+                        bgWebView = checked
+                        prefs.bgOzonWebViewEnabled = checked
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = BrandBlue)
+                )
+            }
+
             Divider()
 
             Text("Яндекс Маркет", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
@@ -451,7 +481,9 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
     val context = LocalContext.current
 
     var ymInput by remember(product.ymPrice) { mutableStateOf(product.ymPrice?.toInt()?.toString() ?: "") }
-    var ozonInput by remember(product.ozonPrice) { mutableStateOf(product.ozonPrice?.toInt()?.toString() ?: "") }
+    var ozonInput by remember(product.ozonSellerPrice, product.ozonPrice) {
+        mutableStateOf((product.ozonSellerPrice ?: product.ozonPrice)?.toInt()?.toString() ?: "")
+    }
     var wbInput by remember(product.wbPrice) { mutableStateOf(product.wbPrice?.toInt()?.toString() ?: "") }
     var thresholdInput by remember(product.minBuyerPriceThreshold) { mutableStateOf(product.minBuyerPriceThreshold?.toInt()?.toString() ?: "") }
 
@@ -501,29 +533,45 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                 scope.launch {
                     runCatching { repository.updateYmPrice(vendorCode, p) }
                         .onSuccess { Toast.makeText(context, "Цена ЯМ обновлена", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.message}", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                 }
             }
 
             if (product.ozonProductId != null) {
-                PriceEditRow("Ozon (₽)", ozonInput, { ozonInput = it }) {
+                PriceEditRow("Ozon: цена продавца (₽)", ozonInput, { ozonInput = it }) {
                     val p = ozonInput.toDoubleOrNull() ?: return@PriceEditRow
                     scope.launch {
                         runCatching { repository.updateOzonPrice(vendorCode, product.ozonProductId, p) }
                             .onSuccess { Toast.makeText(context, "Цена Ozon обновлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                     }
+                }
+                if (product.ozonPrice != null && product.ozonPrice != product.ozonSellerPrice) {
+                    Text(
+                        "На витрине Ozon: ${product.ozonPrice.toInt()} ₽ (обновится при следующей синхронизации)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
             if (product.wbNmId != null) {
-                PriceEditRow("Wildberries (₽)", wbInput, { wbInput = it }) {
+                PriceEditRow("Wildberries: цена со скидкой (₽)", wbInput, { wbInput = it }) {
                     val p = wbInput.toDoubleOrNull() ?: return@PriceEditRow
                     scope.launch {
                         runCatching { repository.updateWbPrice(vendorCode, product.wbNmId, p) }
                             .onSuccess { Toast.makeText(context, "Цена WB обновлена", Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(context, "Ошибка WB: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, "Ошибка WB: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                     }
+                }
+                val wbDiscountInfo = product.wbDiscount?.takeIf { it > 0 }
+                if (wbDiscountInfo != null) {
+                    Text(
+                        "Скидка продавца $wbDiscountInfo% сохранится, базовая цена" +
+                            (product.wbBasePrice?.let { " (сейчас ${it.toInt()} ₽)" } ?: "") + " пересчитается",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

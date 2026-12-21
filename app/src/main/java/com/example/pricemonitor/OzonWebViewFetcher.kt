@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import org.json.JSONTokener
 import kotlin.coroutines.resume
 
 data class OzonWebViewResult(
@@ -97,7 +98,7 @@ object OzonWebViewFetcher {
                     }
 
                     cont.invokeOnCancellation {
-                        finish(OzonWebViewResult(null, null, "Отменено"))
+                        handler.post { finish(OzonWebViewResult(null, null, "Отменено")) }
                     }
 
                     webView.settings.apply {
@@ -164,9 +165,11 @@ object OzonWebViewFetcher {
                             webView.evaluateJavascript(extractJs) { raw ->
                                 if (isFinished) return@evaluateJavascript
                                 try {
-                                    val cleaned = raw?.trim()?.removeSurrounding(""")
-                                        ?.replace("\\"", """)
-                                        ?.replace("\\\\", "\\") ?: ""
+                                    // evaluateJavascript возвращает результат как JSON-строку ("{\"a\":1}"):
+                                    // JSONTokener корректно снимает кавычки и экранирование.
+                                    val cleaned = try {
+                                        (JSONTokener(raw ?: "").nextValue() as? String)?.trim() ?: ""
+                                    } catch (_: Exception) { "" }
                                     if (cleaned.startsWith("{")) {
                                         val json = JSONObject(cleaned)
                                         val sPrice = json.optDouble("sitePrice", 0.0).takeIf { it > 0 }
@@ -191,6 +194,10 @@ object OzonWebViewFetcher {
                                         }
                                     }
                                 } catch (_: Exception) {}
+                                if (attempts >= 20) {
+                                    finish(OzonWebViewResult(null, null, "SKU $sku: страница не отдала цену (возможна антибот-защита Ozon)"))
+                                    return@evaluateJavascript
+                                }
                                 handler.postDelayed(this, 350L)
                             }
                         }
