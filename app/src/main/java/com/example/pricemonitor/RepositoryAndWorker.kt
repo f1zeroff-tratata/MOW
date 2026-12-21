@@ -27,6 +27,20 @@ data class SyncResult(
 
 private data class OzonFetched(val items: List<JsonObject>, val skuMap: Map<String, Long>)
 
+/** Цена товара в конкретном магазине Яндекс Маркета (campaignPrice переопределяет basicPrice). */
+private data class YmStorePrice(
+    val price: Double,
+    val basePrice: Double?,
+    val campaignPrice: Double?,
+    val discountBase: Double?,
+    val campaignId: Long,
+    val status: String?
+)
+
+private data class YmFetched(val offers: List<YmOffer>, val storePrices: Map<String, YmStorePrice>)
+
+private fun fmtPrice(v: Double?): String = v?.let { "${it.toInt()} ₽" } ?: "—"
+
 // --- безопасное чтение полей JSON (JsonNull / строки / отсутствие поля) ---
 private fun JsonObject.dbl(name: String): Double? {
     val e = get(name) ?: return null
@@ -83,6 +97,93 @@ class PriceRepository(private val context: Context) {
             guard++
         } while (token != null && guard < 200)
         return all
+    }
+
+    private fun isBetterYm(a: YmStorePrice, b: YmStorePrice): Boolean {
+        val aPub = a.status == "PUBLISHED"
+        val bPub = b.status == "PUBLISHED"
+        if (aPub != bPub) return aPub
+        return a.price < b.price
+    }
+
+    /** ID магазинов: из настроек (через запятую) или автоматически из GET v2/campaigns. */
+    private suspend fun resolveYmCampaignIds(api: YandexMarketApi): List<Long> {
+        val manual = prefs.ymCampaignId.split(",", ";", " ").mapNotNull { it.trim().toLongOrNull() }
+        if (manual.isNotEmpty()) return manual
+
+        val ids = mutableListOf<Long>()
+        var page = 1
+        var guard = 0
+        while (guard < 20) {
+            val currentPage = page
+            val resp = withRateLimitRetry { api.getCampaigns(currentPage, 50) }
+            resp.campaigns.orEmpty().forEach { c ->
+                val id = c.id ?: return@forEach
+                val bizId = c.business?.id
+                if (bizId == null || bizId.toString() == prefs.ymBusinessId) ids.add(id)
+            }
+            val pages = resp.pager?.pagesCount ?: 1
+            if (page >= pages) break
+            page++
+            guard++
+        }
+        return ids
+    }
+
+    /**
+     * Яндекс Маркет: товары кабинета (basicPrice) + цены в магазинах (campaignPrice).
+     * Цена, которую видит покупатель, — campaignPrice, если она задана, иначе basicPrice.
+     */
+    private suspend fun fetchYm(errors: MutableList<String>): YmFetched {
+        val offers = fetchYmOffers()
+        val api = ApiFactory.createYmApi(prefs.ymApiKey)
+
+        val campaignIds: List<Long> = try {
+            resolveYmCampaignIds(api)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errors.add(
+                "Яндекс Маркет (магазины): ${e.friendlyMessage()}. " +
+                    "Показана базовая цена — укажите Campaign ID в настройках"
+            )
+            emptyList()
+        }
+
+        val store = mutableMapOf<String, YmStorePrice>()
+        for (cid in campaignIds) {
+            try {
+                var token: String? = null
+                var guard = 0
+                do {
+                    val pageToken = token
+                    val resp = withRateLimitRetry { api.getCampaignOffers(cid, YmOfferRequest(), pageToken, 200) }
+                    resp.result?.offers?.forEach { o ->
+                        val id = o.offerId ?: return@forEach
+                        val campaignPrice = o.campaignPrice?.value?.takeIf { it > 0 }
+                        val basePrice = o.basicPrice?.value?.takeIf { it > 0 }
+                        val effective = campaignPrice ?: basePrice ?: return@forEach
+                        val candidate = YmStorePrice(
+                            price = effective,
+                            basePrice = basePrice,
+                            campaignPrice = campaignPrice,
+                            discountBase = o.campaignPrice?.discountBase ?: o.basicPrice?.discountBase,
+                            campaignId = cid,
+                            status = o.status
+                        )
+                        val prev = store[id]
+                        if (prev == null || isBetterYm(candidate, prev)) store[id] = candidate
+                    }
+                    token = resp.result?.paging?.nextPageToken?.takeIf { it.isNotBlank() }
+                    guard++
+                } while (token != null && guard < 200)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errors.add("Яндекс Маркет (магазин $cid): ${e.friendlyMessage()}")
+            }
+        }
+        return YmFetched(offers, store)
     }
 
     private suspend fun fetchOzon(errors: MutableList<String>): OzonFetched {
@@ -196,7 +297,7 @@ class PriceRepository(private val context: Context) {
 
         // Каждый маркетплейс изолирован: сбой одного не отменяет остальные.
         val ymDeferred = async {
-            if (ymConfigured) attempt("Яндекс Маркет", errors) { fetchYmOffers() } else null
+            if (ymConfigured) attempt("Яндекс Маркет", errors) { fetchYm(errors) } else null
         }
         val ozonDeferred = async {
             if (ozonConfigured) attempt("Ozon", errors) { fetchOzon(errors) } else null
@@ -205,22 +306,41 @@ class PriceRepository(private val context: Context) {
             if (wbConfigured) attempt("Wildberries", errors) { fetchWbGoods() } else null
         }
 
-        val ymOffers = ymDeferred.await()
+        val ymData = ymDeferred.await()
         val ozonData = ozonDeferred.await()
         val wbGoods = wbDeferred.await()
-        val successfulSources = listOf(ymOffers, ozonData, wbGoods).count { it != null }
+        val successfulSources = listOf(ymData, ozonData, wbGoods).count { it != null }
 
         // ---- Яндекс Маркет ----
-        ymOffers?.forEach { offer ->
+        ymData?.let { ym -> ym.offers.forEach { offer ->
             val code = offer.offerId
             val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
-            val basePrice = offer.basicPrice?.value
+            val cabinetPrice = offer.basicPrice?.value
+            val store = ym.storePrices[code]
+            // Покупатель видит цену магазина (campaignPrice), если она задана; иначе базовую.
+            val effective = store?.price ?: cabinetPrice
+
+            val debug = buildString {
+                append("Кабинет (basicPrice): ${fmtPrice(cabinetPrice)}")
+                offer.basicPrice?.discountBase?.let { append(" (зачёркнутая: ${it.toInt()})") }
+                if (store != null) {
+                    append("\nМагазин ${store.campaignId} (campaignPrice): ")
+                    append(if (store.campaignPrice != null) fmtPrice(store.campaignPrice) else "не задана")
+                    append(" | статус ${store.status ?: "—"}")
+                    append("\nИтог: ${fmtPrice(effective)} ")
+                    append(if (store.campaignPrice != null) "(цена магазина)" else "(базовая цена)")
+                } else {
+                    append("\nЦена магазина не получена — показана базовая цена")
+                }
+            }
+
             mergedMap[code] = current.copy(
                 name = offer.name ?: current.name,
-                ymPrice = basePrice,
-                ymBuyerPrice = basePrice
+                ymPrice = effective,
+                ymBuyerPrice = effective,
+                ymRawDebug = debug
             )
-        }
+        } }
 
         // ---- Ozon ----
         ozonData?.let { data ->

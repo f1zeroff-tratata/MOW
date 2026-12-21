@@ -34,4 +34,9 @@ class PrefsManager(context: Context) {
     var bgOzonWebViewEnabled: Boolean
         get() = prefs.getBoolean("bg_ozon_webview_enabled", false)
         set(value) = prefs.edit().putBoolean("bg_ozon_webview_enabled", value).apply()
+
+    /** Необязательно: ID магазина(ов) Яндекс Маркета через запятую. Пусто — определяется автоматически. */
+    var ymCampaignId: String
+        get() = prefs.getString("ym_campaign_id", "") ?: ""
+        set(value) = prefs.edit().putString("ym_campaign_id", value.trim()).apply()
 }

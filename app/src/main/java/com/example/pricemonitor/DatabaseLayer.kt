@@ -29,7 +29,10 @@ data class UnifiedProduct(
     /** Скидка продавца WB, % — сохраняется при изменении цены. */
     val wbDiscount: Int? = null,
     /** Подпись последнего отправленного уведомления (защита от повторов). */
-    val lastAlertSignature: String? = null
+    val lastAlertSignature: String? = null,
+    // --- добавлено в версии БД 5 ---
+    /** Диагностика цен Яндекс Маркета (кабинет / магазин). */
+    val ymRawDebug: String? = null
 )
 
 @Dao
@@ -59,7 +62,13 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-@Database(entities = [UnifiedProduct::class], version = 4, exportSchema = false)
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE products ADD COLUMN ymRawDebug TEXT")
+    }
+}
+
+@Database(entities = [UnifiedProduct::class], version = 5, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
 
@@ -73,9 +82,9 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "price_monitor_db"
                 )
-                    // Миграция 3 -> 4 сохраняет пороги уведомлений; полный сброс остаётся
+                    // Миграции 3 -> 4 -> 5 сохраняют пороги уведомлений; полный сброс остаётся
                     // только для совсем старых версий схемы.
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

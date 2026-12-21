@@ -350,6 +350,7 @@ fun SettingsScreen(navController: NavController) {
 
     var ymBiz by remember { mutableStateOf(prefs.ymBusinessId) }
     var ymKey by remember { mutableStateOf(prefs.ymApiKey) }
+    var ymCampaign by remember { mutableStateOf(prefs.ymCampaignId) }
     var ozClient by remember { mutableStateOf(prefs.ozonClientId) }
     var ozKey by remember { mutableStateOf(prefs.ozonApiKey) }
     var wbTok by remember { mutableStateOf(prefs.wbToken) }
@@ -442,6 +443,13 @@ fun SettingsScreen(navController: NavController) {
             Text("Яндекс Маркет", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
             OutlinedTextField(value = ymBiz, onValueChange = { ymBiz = it }, label = { Text("Business ID") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = ymKey, onValueChange = { ymKey = it }, label = { Text("Api-Key (OAuth / Токен)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = ymCampaign,
+                onValueChange = { ymCampaign = it },
+                label = { Text("Campaign ID магазина (необязательно)") },
+                supportingText = { Text("Для цены, которую видит покупатель. Пусто — определится автоматически; несколько магазинов — через запятую") },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Divider()
             Text("Ozon Seller", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
@@ -456,6 +464,7 @@ fun SettingsScreen(navController: NavController) {
                 onClick = {
                     prefs.ymBusinessId = ymBiz
                     prefs.ymApiKey = ymKey
+                    prefs.ymCampaignId = ymCampaign
                     prefs.ozonClientId = ozClient
                     prefs.ozonApiKey = ozKey
                     prefs.wbToken = wbTok
@@ -536,6 +545,13 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                         .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                 }
             }
+            if (product.ymRawDebug?.contains("(цена магазина)") == true) {
+                Text(
+                    "Покупатель видит цену магазина. Кнопка меняет базовую цену кабинета — на витрине цена магазина может остаться прежней (подробности в диагностике ниже).",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             if (product.ozonProductId != null) {
                 PriceEditRow("Ozon: цена продавца (₽)", ozonInput, { ozonInput = it }) {
@@ -571,6 +587,30 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                             (product.wbBasePrice?.let { " (сейчас ${it.toInt()} ₽)" } ?: "") + " пересчитается",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            val ymDebugData = product.ymRawDebug
+            if (!ymDebugData.isNullOrEmpty()) {
+                Divider()
+                Text(
+                    "Диагностика Яндекс Маркета:",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BrandBlue
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1E222A))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = ymDebugData,
+                        color = Color(0xFF8CE99A),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
             }

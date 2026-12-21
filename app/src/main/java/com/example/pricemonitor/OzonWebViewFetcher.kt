@@ -117,39 +117,44 @@ object OzonWebViewFetcher {
                                 var cardPrice = null;
                                 var sitePrice = null;
 
-                                var cardMatch = text.match(/([0-9\s\u00A0\u202F]+)\s*₽[^\n]{0,40}С\s*банками\s*Ozon/i);
-                                if (cardMatch) {
-                                    cardPrice = parseFloat(cardMatch[1].replace(/[^0-9]/g, ''));
-                                }
-                                if (!cardPrice) {
-                                    var anyRub = text.match(/([0-9\s\u00A0\u202F]{2,10})\s*₽/);
+                                function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
+                                var src = [];
+
+                                // Цена при оплате картой Ozon: «3 208 ₽ С банками Ozon…» / «… с Ozon Картой»
+                                var cardRe = /([0-9][0-9\s\u00A0\u202F]*)\s*₽\s*(?:[0-9][0-9\s\u00A0\u202F]*₽\s*)?(?:[−\-–]\s*[0-9]+\s*%\s*)?С\s+(?:банками|Ozon\s*Картой|картой\s+Ozon)/i;
+                                var cm = text.match(cardRe);
+                                if (cm) { cardPrice = toNum(cm[1]); src.push('card:text'); }
+
+                                // Обычная цена: «3 564 ₽ 11 800 ₽ С другими банками» / «без Ozon Карты»
+                                var siteRe = /([0-9][0-9\s\u00A0\u202F]*)\s*₽\s*(?:[0-9][0-9\s\u00A0\u202F]*₽\s*)?(?:[−\-–]\s*[0-9]+\s*%\s*)?(?:С\s+другими\s+банками|без\s+Ozon\s*Карты|с\s+другой\s+картой)/i;
+                                var sm = text.match(siteRe);
+                                if (sm) { sitePrice = toNum(sm[1]); src.push('site:text'); }
+
+                                // Запасной вариант: первая цена на странице считается ценой покупателя
+                                if (!cardPrice && !sitePrice) {
+                                    var anyRub = text.match(/([0-9][0-9\s\u00A0\u202F]{1,9})\s*₽/);
                                     if (anyRub) {
-                                        var val = parseFloat(anyRub[1].replace(/[^0-9]/g, ''));
-                                        if (val > 50) cardPrice = val;
+                                        var val = toNum(anyRub[1]);
+                                        if (val > 50) { cardPrice = val; src.push('card:first'); }
                                     }
                                 }
 
-                                var schemaRegex = /"price"\s*:\s*"(\d+)"\s*,\s*"priceCurrency"\s*:\s*"RUB"\s*,\s*"sku"\s*:\s*"$sku"/;
-                                var schemaMatch = html.match(schemaRegex);
-                                if (!schemaMatch) {
-                                    var altRegex = /"sku"\s*:\s*"$sku"[\s\S]{0,200}?"price"\s*:\s*"(\d+)"/;
-                                    schemaMatch = html.match(altRegex);
-                                }
-                                if (schemaMatch) {
-                                    sitePrice = parseFloat(schemaMatch[1]);
-                                }
-
+                                // Микроразметка — только если цену «без карты» не нашли в тексте
                                 if (!sitePrice) {
-                                    var otherBankMatch = text.match(/([0-9\s\u00A0\u202F]+)\s*₽[^\n]{0,40}С\s*другими\s*банками/i);
-                                    if (otherBankMatch) {
-                                        sitePrice = parseFloat(otherBankMatch[1].replace(/[^0-9]/g, ''));
+                                    var schemaRegex = /"price"\s*:\s*"(\d+)"\s*,\s*"priceCurrency"\s*:\s*"RUB"\s*,\s*"sku"\s*:\s*"$sku"/;
+                                    var schemaMatch = html.match(schemaRegex);
+                                    if (!schemaMatch) {
+                                        var altRegex = /"sku"\s*:\s*"$sku"[\s\S]{0,200}?"price"\s*:\s*"(\d+)"/;
+                                        schemaMatch = html.match(altRegex);
                                     }
+                                    if (schemaMatch) { sitePrice = parseFloat(schemaMatch[1]); src.push('site:schema'); }
                                 }
 
                                 return JSON.stringify({
                                     sitePrice: sitePrice || 0,
                                     cardPrice: cardPrice || 0,
-                                    title: document.title || ''
+                                    title: document.title || '',
+                                    src: src.join(',')
                                 });
                             } catch (e) {
                                 return JSON.stringify({ error: e.toString() });
@@ -183,7 +188,7 @@ object OzonWebViewFetcher {
                                                 OzonWebViewResult(
                                                     sitePrice = finalSite,
                                                     cardPrice = finalCard,
-                                                    debugStatus = "SKU $sku: Сайт=${finalSite?.toInt()}₽ | OzonКарта=${finalCard?.toInt()}₽"
+                                                    debugStatus = "SKU $sku: Сайт=${finalSite?.toInt()}₽ | OzonКарта=${finalCard?.toInt()}₽ [${json.optString("src", "")}]"
                                                 )
                                             )
                                             return@evaluateJavascript

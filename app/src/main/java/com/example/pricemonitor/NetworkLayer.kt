@@ -24,6 +24,21 @@ data class YmOffer(
 )
 data class YmBasicPrice(val value: Double?, val discountBase: Double?)
 
+// Магазины (кампании) и цены, установленные в конкретном магазине
+data class YmCampaignsResponse(val campaigns: List<YmCampaign>?, val pager: YmPager?)
+data class YmCampaign(val id: Long?, val domain: String?, val placementType: String?, val business: YmBusiness?)
+data class YmBusiness(val id: Long?, val name: String?)
+data class YmPager(val pagesCount: Int?)
+data class YmCampaignOffersResponse(val result: YmCampaignOffersResult?)
+data class YmCampaignOffersResult(val paging: YmPaging?, val offers: List<YmCampaignOffer>?)
+data class YmCampaignOffer(
+    val offerId: String?,
+    val basicPrice: YmBasicPrice?,
+    /** Цена, установленная в отдельном магазине: переопределяет basicPrice. */
+    val campaignPrice: YmBasicPrice?,
+    val status: String?
+)
+
 data class YmPriceUpdateRequest(val offers: List<YmOfferPriceUpdate>)
 data class YmOfferPriceUpdate(val offerId: String, val price: YmPriceInput)
 data class YmPriceInput(val value: Double, val currencyId: String = "RUR")
@@ -97,6 +112,20 @@ interface YandexMarketApi {
         @Query("page_token") pageToken: String?,
         @Query("limit") limit: Int
     ): YmOfferResponse
+
+    @GET("v2/campaigns")
+    suspend fun getCampaigns(
+        @Query("page") page: Int,
+        @Query("pageSize") pageSize: Int
+    ): YmCampaignsResponse
+
+    @POST("v2/campaigns/{campaignId}/offers")
+    suspend fun getCampaignOffers(
+        @Path("campaignId") campaignId: Long,
+        @Body body: YmOfferRequest,
+        @Query("pageToken") pageToken: String?,
+        @Query("limit") limit: Int
+    ): YmCampaignOffersResponse
 
     @POST("v2/businesses/{businessId}/offer-prices/updates")
     suspend fun updatePrices(
