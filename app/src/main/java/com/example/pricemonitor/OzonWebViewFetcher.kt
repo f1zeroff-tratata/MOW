@@ -120,22 +120,52 @@ object OzonWebViewFetcher {
                                 function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
                                 var src = [];
 
-                                // Цена при оплате картой Ozon: «3 208 ₽ С банками Ozon…» / «… с Ozon Картой»
-                                var cardRe = /([0-9][0-9\s\u00A0\u202F]*)\s*₽\s*(?:[0-9][0-9\s\u00A0\u202F]*₽\s*)?(?:[−\-–]\s*[0-9]+\s*%\s*)?С\s+(?:банками|Ozon\s*Картой|картой\s+Ozon)/i;
-                                var cm = text.match(cardRe);
-                                if (cm) { cardPrice = toNum(cm[1]); src.push('card:text'); }
+                                // все суммы «N ₽» в куске текста
+                                function pricesIn(str) {
+                                    var out = [], re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/g, m;
+                                    while ((m = re.exec(str)) !== null) {
+                                        var v = toNum(m[1]);
+                                        if (v > 0) out.push(v);
+                                    }
+                                    return out;
+                                }
 
-                                // Обычная цена: «3 564 ₽ 11 800 ₽ С другими банками» / «без Ozon Карты»
-                                var siteRe = /([0-9][0-9\s\u00A0\u202F]*)\s*₽\s*(?:[0-9][0-9\s\u00A0\u202F]*₽\s*)?(?:[−\-–]\s*[0-9]+\s*%\s*)?(?:С\s+другими\s+банками|без\s+Ozon\s*Карты|с\s+другой\s+картой)/i;
-                                var sm = text.match(siteRe);
-                                if (sm) { sitePrice = toNum(sm[1]); src.push('site:text'); }
+                                // Подписи: «С банками…» / «С Ozon Картой» — цена по карте Ozon;
+                                // «С другими банками» / «без Ozon Карты» — обычная цена.
+                                var labels = [];
+                                var mc = /С\s+(?:банками|Ozon\s*Картой|картой\s+Ozon)/i.exec(text);
+                                if (mc) labels.push({ k: 'card', i: mc.index, e: mc.index + mc[0].length });
+                                var ms = /(?:С\s+другими\s+банками|без\s+Ozon\s*Карты|с\s+другой\s+картой)/i.exec(text);
+                                if (ms) labels.push({ k: 'site', i: ms.index, e: ms.index + ms[0].length });
+                                labels.sort(function (a, b) { return a.i - b.i; });
+
+                                for (var li = 0; li < labels.length; li++) {
+                                    var L = labels[li];
+                                    var from = Math.max(li > 0 ? labels[li - 1].e : 0, L.i - 80);
+                                    var ps = pricesIn(text.substring(from, L.i));
+                                    if (!ps.length) {
+                                        // цена может стоять после подписи
+                                        var to = li + 1 < labels.length ? labels[li + 1].i : L.e + 50;
+                                        ps = pricesIn(text.substring(L.e, Math.min(to, L.e + 50)));
+                                    }
+                                    if (ps.length) {
+                                        // рядом с подписью стоят актуальная и зачёркнутая цена — актуальная меньше
+                                        var v = Math.min.apply(null, ps);
+                                        if (L.k === 'card') cardPrice = v; else sitePrice = v;
+                                        src.push(L.k + ':label');
+                                    }
+                                }
+                                // цена по карте не может быть выше обычной
+                                if (cardPrice && sitePrice && cardPrice > sitePrice) {
+                                    var tmp = cardPrice; cardPrice = sitePrice; sitePrice = tmp;
+                                    src.push('swapped');
+                                }
 
                                 // Запасной вариант: первая цена на странице считается ценой покупателя
                                 if (!cardPrice && !sitePrice) {
-                                    var anyRub = text.match(/([0-9][0-9\s\u00A0\u202F]{1,9})\s*₽/);
-                                    if (anyRub) {
-                                        var val = toNum(anyRub[1]);
-                                        if (val > 50) { cardPrice = val; src.push('card:first'); }
+                                    var all = pricesIn(text);
+                                    for (var ai = 0; ai < all.length; ai++) {
+                                        if (all[ai] > 50) { cardPrice = all[ai]; src.push('card:first'); break; }
                                     }
                                 }
 
@@ -150,11 +180,16 @@ object OzonWebViewFetcher {
                                     if (schemaMatch) { sitePrice = parseFloat(schemaMatch[1]); src.push('site:schema'); }
                                 }
 
+                                var i0 = text.indexOf('₽');
+                                var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 220) : text.substring(0, 160))
+                                    .replace(/\s+/g, ' ');
+
                                 return JSON.stringify({
                                     sitePrice: sitePrice || 0,
                                     cardPrice: cardPrice || 0,
                                     title: document.title || '',
-                                    src: src.join(',')
+                                    src: src.join(','),
+                                    snippet: snippet
                                 });
                             } catch (e) {
                                 return JSON.stringify({ error: e.toString() });
@@ -188,7 +223,7 @@ object OzonWebViewFetcher {
                                                 OzonWebViewResult(
                                                     sitePrice = finalSite,
                                                     cardPrice = finalCard,
-                                                    debugStatus = "SKU $sku: Сайт=${finalSite?.toInt()}₽ | OzonКарта=${finalCard?.toInt()}₽ [${json.optString("src", "")}]"
+                                                    debugStatus = "SKU $sku: Сайт=${finalSite?.toInt()}₽ | OzonКарта=${finalCard?.toInt()}₽ [${json.optString("src", "")}]\nТекст: ${json.optString("snippet", "")}"
                                                 )
                                             )
                                             return@evaluateJavascript

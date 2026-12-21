@@ -16,7 +16,8 @@ class YmOfferRequest
 data class YmOfferResponse(val result: YmOfferResult?)
 data class YmOfferResult(val paging: YmPaging?, val offerMappings: List<YmOfferMapping>?)
 data class YmPaging(val nextPageToken: String?)
-data class YmOfferMapping(val offer: YmOffer?)
+data class YmOfferMapping(val offer: YmOffer?, val mapping: YmMapping?)
+data class YmMapping(val marketSku: Long?, val marketModelId: Long?)
 data class YmOffer(
     val offerId: String,
     val name: String?,

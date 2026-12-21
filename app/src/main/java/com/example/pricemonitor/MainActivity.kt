@@ -328,10 +328,12 @@ fun MarketplacePriceRow(
             contentDescription = contentDesc,
             modifier = Modifier.height(22.dp).width(92.dp)
         )
-        if (basePrice != null) {
-            val buyerStr = buyerPrice?.toInt()?.toString() ?: "—"
+        // Перед скобками — фактическая цена с картой маркетплейса, в скобках — цена продавца по API
+        val mainPrice = buyerPrice ?: basePrice
+        if (mainPrice != null) {
+            val apiStr = basePrice?.toInt()?.toString() ?: "—"
             Text(
-                text = "${basePrice.toInt()} ₽ (пок: $buyerStr ₽)",
+                text = "${mainPrice.toInt()} ₽ ($apiStr ₽)",
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isAlert) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold
@@ -420,10 +422,10 @@ fun SettingsScreen(navController: NavController) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Витрина Ozon в фоне", style = MaterialTheme.typography.titleMedium)
+                    Text("Витрины Ozon и Маркета в фоне", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Проверять цену на сайте Ozon (WebView) при фоновой проверке — только для товаров с заданным порогом. Экспериментально, расходует трафик и батарею.",
+                        text = "Проверять цены на сайтах Ozon и Яндекс Маркета (WebView) при фоновой проверке — только для товаров с заданным порогом. Экспериментально, расходует трафик и батарею.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -562,9 +564,9 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                             .onFailure { Toast.makeText(context, "Ошибка Ozon: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                     }
                 }
-                if (product.ozonPrice != null && product.ozonPrice != product.ozonSellerPrice) {
+                if (product.ozonBuyerPrice != null && product.ozonBuyerPrice != product.ozonPrice) {
                     Text(
-                        "На витрине Ozon: ${product.ozonPrice.toInt()} ₽ (обновится при следующей синхронизации)",
+                        "На витрине Ozon (с картой): ${product.ozonBuyerPrice.toInt()} ₽. Цена API: ${product.ozonPrice?.toInt() ?: "—"} ₽",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

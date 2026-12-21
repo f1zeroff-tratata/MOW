@@ -37,7 +37,9 @@ private data class YmStorePrice(
     val status: String?
 )
 
-private data class YmFetched(val offers: List<YmOffer>, val storePrices: Map<String, YmStorePrice>)
+private data class YmListed(val offer: YmOffer, val marketSku: Long?, val modelId: Long?)
+
+private data class YmFetched(val offers: List<YmListed>, val storePrices: Map<String, YmStorePrice>)
 
 private fun fmtPrice(v: Double?): String = v?.let { "${it.toInt()} ₽" } ?: "—"
 
@@ -83,16 +85,19 @@ class PriceRepository(private val context: Context) {
 
     // ---------------- ЗАГРУЗКА С ПАГИНАЦИЕЙ ----------------
 
-    private suspend fun fetchYmOffers(): List<YmOffer> {
+    private suspend fun fetchYmOffers(): List<YmListed> {
         val api = ApiFactory.createYmApi(prefs.ymApiKey)
-        val all = mutableListOf<YmOffer>()
+        val all = mutableListOf<YmListed>()
         var token: String? = null
         var guard = 0
         do {
             val resp = withRateLimitRetry {
                 api.getOffers(prefs.ymBusinessId, YmOfferRequest(), token, 200)
             }
-            resp.result?.offerMappings?.mapNotNullTo(all) { it.offer }
+            resp.result?.offerMappings?.forEach { om ->
+                val offer = om.offer ?: return@forEach
+                all.add(YmListed(offer, om.mapping?.marketSku, om.mapping?.marketModelId))
+            }
             token = resp.result?.paging?.nextPageToken?.takeIf { it.isNotBlank() }
             guard++
         } while (token != null && guard < 200)
@@ -312,35 +317,86 @@ class PriceRepository(private val context: Context) {
         val successfulSources = listOf(ymData, ozonData, wbGoods).count { it != null }
 
         // ---- Яндекс Маркет ----
-        ymData?.let { ym -> ym.offers.forEach { offer ->
-            val code = offer.offerId
-            val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
-            val cabinetPrice = offer.basicPrice?.value
-            val store = ym.storePrices[code]
-            // Покупатель видит цену магазина (campaignPrice), если она задана; иначе базовую.
-            val effective = store?.price ?: cabinetPrice
-
-            val debug = buildString {
-                append("Кабинет (basicPrice): ${fmtPrice(cabinetPrice)}")
-                offer.basicPrice?.discountBase?.let { append(" (зачёркнутая: ${it.toInt()})") }
-                if (store != null) {
-                    append("\nМагазин ${store.campaignId} (campaignPrice): ")
-                    append(if (store.campaignPrice != null) fmtPrice(store.campaignPrice) else "не задана")
-                    append(" | статус ${store.status ?: "—"}")
-                    append("\nИтог: ${fmtPrice(effective)} ")
-                    append(if (store.campaignPrice != null) "(цена магазина)" else "(базовая цена)")
-                } else {
-                    append("\nЦена магазина не получена — показана базовая цена")
+        // В скобках — цена по API (магазин, иначе кабинет); перед скобками — цена на витрине.
+        ymData?.let { ym ->
+            val pages: List<YmPageRef> = if (useWebView) {
+                ym.offers.mapNotNull { listed ->
+                    val code = listed.offer.offerId
+                    val sku = listed.marketSku ?: return@mapNotNull null
+                    val threshold = existingMap[code]?.minBuyerPriceThreshold ?: 0.0
+                    if (webViewOnlyForThresholds && threshold <= 0.0) return@mapNotNull null
+                    val url = if (listed.modelId != null) {
+                        "https://market.yandex.ru/product/${listed.modelId}?sku=$sku"
+                    } else {
+                        "https://market.yandex.ru/product/$sku?sku=$sku"
+                    }
+                    YmPageRef(code, url)
                 }
+            } else emptyList()
+
+            val storefront: Map<String, YmWebViewResult> = if (pages.isNotEmpty()) {
+                try {
+                    YmWebViewFetcher.fetchPricesBatch(context, pages) { done, total ->
+                        onProgress("Витрина Маркета: $done из $total")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errors.add("Яндекс Маркет (витрина): ${e.friendlyMessage()}")
+                    emptyMap()
+                }
+            } else {
+                emptyMap()
             }
 
-            mergedMap[code] = current.copy(
-                name = offer.name ?: current.name,
-                ymPrice = effective,
-                ymBuyerPrice = effective,
-                ymRawDebug = debug
-            )
-        } }
+            ym.offers.forEach { listed ->
+                val offer = listed.offer
+                val code = offer.offerId
+                val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = offer.name ?: code)
+                val cabinetPrice = offer.basicPrice?.value
+                val store = ym.storePrices[code]
+                // Цена по API: цена магазина (campaignPrice), если задана, иначе базовая.
+                val apiPrice = store?.price ?: cabinetPrice
+
+                val old = existingMap[code]
+                val sf = storefront[code]
+                // Прошлая цена «с витрины» (отличается от цены API) не затирается при сбое WebView.
+                val oldIsStorefront = old != null && old.ymBuyerPrice != null && old.ymBuyerPrice != old.ymPrice
+                val cachedBuyer = if (oldIsStorefront) old?.ymBuyerPrice else null
+                val buyer = sf?.price ?: cachedBuyer ?: apiPrice
+
+                val debug = buildString {
+                    append("Кабинет (basicPrice): ${fmtPrice(cabinetPrice)}")
+                    offer.basicPrice?.discountBase?.let { append(" (зачёркнутая: ${it.toInt()})") }
+                    if (store != null) {
+                        append("\nМагазин ${store.campaignId} (campaignPrice): ")
+                        append(if (store.campaignPrice != null) fmtPrice(store.campaignPrice) else "не задана")
+                        append(" | статус ${store.status ?: "—"}")
+                    } else {
+                        append("\nЦена магазина не получена")
+                    }
+                    append("\nЦена API (в скобках): ${fmtPrice(apiPrice)} ")
+                    append(if (store?.campaignPrice != null) "(цена магазина)" else "(базовая цена)")
+                    append("\nВитрина (перед скобками): ")
+                    append(
+                        when {
+                            sf != null && sf.price != null -> sf.debugStatus
+                            sf != null -> "не получена — ${sf.debugStatus}"
+                            cachedBuyer != null -> "кэш ${fmtPrice(cachedBuyer)}"
+                            else -> "не запрашивалась (показана цена API)"
+                        }
+                    )
+                    append("\nМаркет SKU: ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
+                }
+
+                mergedMap[code] = current.copy(
+                    name = offer.name ?: current.name,
+                    ymPrice = apiPrice,
+                    ymBuyerPrice = buyer,
+                    ymRawDebug = debug
+                )
+            }
+        }
 
         // ---- Ozon ----
         ozonData?.let { data ->
@@ -376,32 +432,37 @@ class PriceRepository(private val context: Context) {
                 val productId = rawObj.lng("product_id")
                 val priceObj = rawObj.getAsJsonObject("price")
 
-                // Цена, которую можно менять через API
+                // Цена, которую можно менять через API (поле price)
                 val editablePrice = priceObj?.dbl("price")
-                val sellerBase = priceObj?.dbl("marketing_seller_price") ?: editablePrice
+                // Цена продавца по API (не зачёркнутая): с учётом акций продавца, иначе обычная
+                val apiPrice = priceObj?.dbl("marketing_seller_price") ?: editablePrice
 
                 val old = existingMap[code]
                 val sku = skuMap[code] ?: old?.ozonSku
                 val wvRes = if (sku != null) webViewPrices[sku] else null
 
-                // Закэшированная цена считается «с витрины», если отличается от цены продавца.
-                // Так неудача WebView не затирает хорошие данные ценой продавца.
-                val oldIsStorefront = old != null && old.ozonPrice != null && old.ozonPrice != old.ozonSellerPrice
-                val cachedSite = if (oldIsStorefront) old?.ozonPrice else null
+                // Прошлая цена «с картой» (отличается от цены API) не затирается при сбое WebView.
+                val oldIsStorefront = old != null && old.ozonBuyerPrice != null && old.ozonBuyerPrice != old.ozonPrice
                 val cachedBuyer = if (oldIsStorefront) old?.ozonBuyerPrice else null
 
-                val finalSitePrice = wvRes?.sitePrice ?: cachedSite ?: sellerBase
-                val finalBuyerPrice = wvRes?.cardPrice ?: cachedBuyer ?: finalSitePrice
+                // Перед скобками: цена с картой Ozon (если карточка не показывает карту — обычная цена)
+                val finalBuyerPrice = wvRes?.cardPrice ?: wvRes?.sitePrice ?: cachedBuyer ?: apiPrice
 
-                val statusLine = wvRes?.debugStatus
-                    ?: if (sku != null) "SKU: $sku | Кэш витрины" else "SKU не найден"
+                val apiLine = "API: price=${fmtPrice(priceObj?.dbl("price"))}, " +
+                    "old_price=${fmtPrice(priceObj?.dbl("old_price"))}, " +
+                    "marketing_price=${fmtPrice(priceObj?.dbl("marketing_price"))}, " +
+                    "marketing_seller_price=${fmtPrice(priceObj?.dbl("marketing_seller_price"))} " +
+                    "→ в скобках ${fmtPrice(apiPrice)}"
+                val statusLine = (wvRes?.debugStatus
+                    ?: if (sku != null) "SKU: $sku | витрина не запрашивалась" + (if (cachedBuyer != null) ", кэш ${fmtPrice(cachedBuyer)}" else "") else "SKU не найден") +
+                    "\n" + apiLine
 
                 val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
                 mergedMap[code] = current.copy(
                     ozonProductId = productId ?: current.ozonProductId,
                     ozonSku = sku,
-                    ozonSellerPrice = editablePrice ?: sellerBase,
-                    ozonPrice = finalSitePrice,
+                    ozonSellerPrice = editablePrice ?: apiPrice,
+                    ozonPrice = apiPrice,
                     ozonBuyerPrice = finalBuyerPrice,
                     ozonRawDebug = statusLine + "\n\n" + prettyGson.toJson(rawObj)
                 )
@@ -482,12 +543,13 @@ class PriceRepository(private val context: Context) {
         }
         dao.getProductByCode(vendorCode)?.let { p ->
             // Витринную цену (WebView) не трогаем — она обновится при следующей синхронизации.
-            val priceCameFromApi = p.ozonPrice == null || p.ozonPrice == p.ozonSellerPrice
+            val buyerIsFallback = p.ozonBuyerPrice == null || p.ozonBuyerPrice == p.ozonPrice
+            val apiFollowsEditable = p.ozonPrice == null || p.ozonPrice == p.ozonSellerPrice
             dao.updateProduct(
                 p.copy(
                     ozonSellerPrice = newPrice,
-                    ozonPrice = if (priceCameFromApi) newPrice else p.ozonPrice,
-                    ozonBuyerPrice = if (priceCameFromApi) newPrice else p.ozonBuyerPrice
+                    ozonPrice = if (apiFollowsEditable) newPrice else p.ozonPrice,
+                    ozonBuyerPrice = if (buyerIsFallback) newPrice else p.ozonBuyerPrice
                 )
             )
         }
