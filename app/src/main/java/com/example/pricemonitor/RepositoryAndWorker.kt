@@ -322,11 +322,11 @@ class PriceRepository(private val context: Context) {
             val pages: List<YmPageRef> = if (useWebView) {
                 ym.offers.mapNotNull { listed ->
                     val code = listed.offer.offerId
-                    val sku = listed.marketSku ?: return@mapNotNull null
                     val threshold = existingMap[code]?.minBuyerPriceThreshold ?: 0.0
                     if (webViewOnlyForThresholds && threshold <= 0.0) return@mapNotNull null
+                    // Адрес из API ненадёжен (другие идентификаторы карточки) — берём только заданную вручную ссылку.
                     val url = existingMap[code]?.ymPageUrl?.takeIf { it.isNotBlank() }
-                        ?: YmWebViewFetcher.defaultUrl(listed.modelId, sku)
+                        ?: return@mapNotNull null
                     YmPageRef(code, url)
                 }
             } else emptyList()
@@ -380,11 +380,13 @@ class PriceRepository(private val context: Context) {
                             sf != null && sf.price != null -> sf.debugStatus
                             sf != null -> "не получена — ${sf.debugStatus}"
                             cachedBuyer != null -> "кэш ${fmtPrice(cachedBuyer)}"
+                            old?.ymPageUrl.isNullOrBlank() ->
+                                "ссылка на карточку не задана — вставьте её (или Артикул Маркета) в карточке товара и нажмите «Считать цену с Маркета»"
                             else -> "не запрашивалась"
                         }
                     )
                     append("\nМаркет SKU (API): ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
-                    append("\nСтраница: ${old?.ymPageUrl?.takeIf { it.isNotBlank() } ?: YmWebViewFetcher.defaultUrl(listed.modelId, listed.marketSku)}")
+                    append("\nСтраница: ${old?.ymPageUrl?.takeIf { it.isNotBlank() } ?: "не задана"}")
                 }
 
                 mergedMap[code] = current.copy(
@@ -594,9 +596,16 @@ class PriceRepository(private val context: Context) {
         }
     }
 
+    /** Адрес для экрана ручного считывания: заданная ссылка, иначе запасной вариант по данным API. */
+    suspend fun getYmStartUrl(vendorCode: String): String {
+        val p = dao.getProductByCode(vendorCode)
+        return p?.ymPageUrl?.takeIf { it.isNotBlank() }
+            ?: YmWebViewFetcher.defaultUrl(p?.ymModelId, p?.ymMarketSku)
+    }
+
     suspend fun saveYmPageUrl(vendorCode: String, url: String?) {
         dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(ymPageUrl = url?.trim()?.ifBlank { null }))
+            dao.updateProduct(it.copy(ymPageUrl = YmWebViewFetcher.normalizePageInput(url)))
         }
     }
 

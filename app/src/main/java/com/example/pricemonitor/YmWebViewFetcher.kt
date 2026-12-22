@@ -39,38 +39,53 @@ object YmWebViewFetcher {
 
     /** JS, читающий цену со страницы товара Маркета (используется и скрытой загрузкой, и экраном ручного считывания). */
     val EXTRACT_JS: String = """
-                        (function() {
-                            try {
-                                var text = document.body ? document.body.innerText : '';
-                                var title = document.title || '';
-                                function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
-                                var price = null, src = '';
+(function() {
+    try {
+        var text = document.body ? document.body.innerText : '';
+        var title = document.title || '';
+        function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
+        var price = null, src = '';
 
-                                // «3 897 ₽ [Пэй] 11 800 ₽ −67%»: актуальная и зачёркнутая цена рядом со скидкой
-                                var re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*[−\-–]\s*[0-9]+\s*%/i;
-                                var m = text.match(re);
-                                if (m) {
-                                    var a = toNum(m[1]), b = toNum(m[2]);
-                                    if (a > 0 && b > 0) { price = Math.min(a, b); src = 'price+old+pct'; }
-                                }
-                                if (!price) {
-                                    var any = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/);
-                                    if (any) {
-                                        var v = toNum(any[1]);
-                                        if (v > 50) { price = v; src = 'first'; }
-                                    }
-                                }
+        // «4 111 ₽ [Пэй] 11 800 ₽ −65%»: актуальная и зачёркнутая цена рядом со скидкой
+        var re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*[−\-–]\s*[0-9]+\s*%/i;
+        var m = text.match(re);
+        if (m) {
+            var a = toNum(m[1]), b = toNum(m[2]);
+            if (a > 0 && b > 0) { price = Math.min(a, b); src = 'price+old+pct'; }
+        }
+        // «4 111 ₽ Пэй» — цена непосредственно перед подписью Пэй
+        if (!price) {
+            var pm = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:[•·\-–—]\s*)?(?:с\s+)?(?:Пэй|Pay)/i);
+            if (pm) { var pv = toNum(pm[1]); if (pv > 0) { price = pv; src = 'pay-label'; } }
+        }
+        if (!price) {
+            var any = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/);
+            if (any) {
+                var v = toNum(any[1]);
+                if (v > 50) { price = v; src = 'first'; }
+            }
+        }
 
-                                var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
-                                var i0 = text.indexOf('₽');
-                                var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
-                                    .replace(/\s+/g, ' ');
+        // все суммы на странице — чтобы пользователь мог выбрать нужную вручную
+        var cands = [], seen = {}, cre = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/g, cm;
+        while ((cm = cre.exec(text)) !== null && cands.length < 8) {
+            var cv = toNum(cm[1]);
+            if (cv >= 50 && !seen[cv]) {
+                seen[cv] = true;
+                cands.push({ v: cv, ctx: text.substring(Math.max(0, cm.index - 30), cm.index + cm[0].length + 30).replace(/\s+/g, ' ') });
+            }
+        }
 
-                                return JSON.stringify({ price: price || 0, title: title, src: src, blocked: blocked, snippet: snippet });
-                            } catch (e) {
-                                return JSON.stringify({ error: e.toString() });
-                            }
-                        })();
+        var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
+        var i0 = text.indexOf('₽');
+        var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
+            .replace(/\s+/g, ' ');
+
+        return JSON.stringify({ price: price || 0, title: title, src: src, blocked: blocked, snippet: snippet, cands: cands });
+    } catch (e) {
+        return JSON.stringify({ error: e.toString() });
+    }
+})();
     """.trimIndent()
 
     /** Адрес карточки по данным API (запасной вариант, если ссылка не задана вручную). */
@@ -78,6 +93,13 @@ object YmWebViewFetcher {
         modelId != null && sku != null -> "https://market.yandex.ru/product/$modelId?sku=$sku"
         sku != null -> "https://market.yandex.ru/product/$sku?sku=$sku"
         else -> "https://market.yandex.ru/"
+    }
+
+    /** Ссылка или «Артикул Маркета» (только цифры) -> адрес карточки. */
+    fun normalizePageInput(input: String?): String? {
+        val t = input?.trim().orEmpty()
+        if (t.isEmpty()) return null
+        return if (Regex("^[0-9]{6,}$").matches(t)) "https://market.yandex.ru/card/-/$t" else t
     }
 
     /** Разбор результата evaluateJavascript (JSON-строка внутри JSON-строки). */
@@ -178,8 +200,7 @@ object YmWebViewFetcher {
                                             finish(YmWebViewResult(null, "Маркет показал капчу/проверку ($title). Настройки → «Пройти проверку на сайтах»"))
                                             return@evaluateJavascript
                                         }
-                                        // цену «с Пэй» ждём до конца попыток, но принимаем и первую найденную
-                                        if (price != null && (src == "price+old+pct" || attempts >= 8)) {
+                                        if (price != null && (src == "price+old+pct" || src == "pay-label")) {
                                             finish(
                                                 YmWebViewResult(
                                                     price,

@@ -567,8 +567,8 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
             OutlinedTextField(
                 value = ymUrlInput,
                 onValueChange = { ymUrlInput = it },
-                label = { Text("Ссылка на карточку Яндекс Маркета") },
-                supportingText = { Text("Необязательно. Откройте свой товар на market.yandex.ru и вставьте адрес страницы — цена витрины будет считываться именно с неё") },
+                label = { Text("Ссылка на карточку или Артикул Маркета") },
+                supportingText = { Text("Вставьте адрес страницы товара на market.yandex.ru или только Артикул Маркета (например 103529473523). Цена витрины считывается именно с этой карточки") },
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

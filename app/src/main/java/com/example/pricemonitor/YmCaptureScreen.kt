@@ -8,13 +8,17 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -22,7 +26,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,25 +40,29 @@ import androidx.navigation.NavController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class PriceCandidate(val value: Double, val context: String)
+
 /**
  * Открывает карточку товара на market.yandex.ru в видимом окне. Если Маркет просит пройти проверку —
  * её проходит пользователь; цена с витрины считывается автоматически и сохраняется в товар.
+ * Если разметка страницы незнакома, показываются найденные на ней суммы — нужную можно выбрать вручную.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YmCaptureScreen(navController: NavController, repository: PriceRepository, vendorCode: String) {
-    val products by repository.productsFlow.collectAsState(initial = emptyList())
-    val product = products.find { it.vendorCode == vendorCode }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var startUrl by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Загружаю страницу Маркета…") }
     var saved by remember { mutableStateOf(false) }
+    var attempts by remember { mutableStateOf(0) }
+    var candidates by remember { mutableStateOf<List<PriceCandidate>>(emptyList()) }
     val holder = remember { arrayOfNulls<WebView>(1) }
 
-    val startUrl = product?.ymPageUrl?.takeIf { it.isNotBlank() }
-        ?: YmWebViewFetcher.defaultUrl(product?.ymModelId, product?.ymMarketSku)
+    // Браузер создаётся только когда адрес известен (иначе открылась бы главная Маркета)
+    LaunchedEffect(vendorCode) { startUrl = repository.getYmStartUrl(vendorCode) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -68,28 +75,46 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
         }
     }
 
-    // Периодически пытаемся прочитать цену со страницы, пока она не будет найдена
-    LaunchedEffect(Unit) {
+    fun savePrice(price: Double) {
+        if (saved) return
+        saved = true
+        status = "Цена с витрины сохранена: ${price.toInt()} ₽. Можно вернуться назад."
+        scope.launch {
+            repository.saveYmStorefrontPrice(vendorCode, price)
+            Toast.makeText(context, "Витрина Маркета: ${price.toInt()} ₽ сохранена", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Периодически читаем цену со страницы, пока она не будет найдена
+    LaunchedEffect(startUrl) {
+        if (startUrl == null) return@LaunchedEffect
         while (!saved) {
             delay(900)
             val webView = holder[0] ?: continue
             webView.evaluateJavascript(YmWebViewFetcher.EXTRACT_JS) { raw ->
                 val json = YmWebViewFetcher.parseJsResult(raw) ?: return@evaluateJavascript
+                if (saved) return@evaluateJavascript
+                attempts++
                 val price = json.optDouble("price", 0.0)
                 val src = json.optString("src", "")
-                when {
-                    saved -> Unit
-                    json.optBoolean("blocked", false) ->
-                        status = "Маркет просит проверку — пройдите её в окне ниже."
-                    price > 0 && src == "price+old+pct" -> {
-                        saved = true
-                        status = "Цена с витрины считана: ${price.toInt()} ₽. Можно вернуться назад."
-                        scope.launch {
-                            repository.saveYmStorefrontPrice(vendorCode, price)
-                            Toast.makeText(context, "Витрина Маркета: ${price.toInt()} ₽ сохранена", Toast.LENGTH_LONG).show()
-                        }
+
+                val list = mutableListOf<PriceCandidate>()
+                json.optJSONArray("cands")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        list.add(PriceCandidate(o.optDouble("v", 0.0), o.optString("ctx", "")))
                     }
-                    else -> status = "Жду цену на странице… (откройте карточку товара полностью)"
+                }
+                candidates = list
+
+                if (json.optBoolean("blocked", false)) {
+                    status = "Маркет просит проверку — пройдите её в окне ниже."
+                } else if (price > 0 && (src == "price+old+pct" || src == "pay-label")) {
+                    savePrice(price)
+                } else if (attempts >= 6 && list.isNotEmpty()) {
+                    status = "Не удалось определить цену автоматически. Нажмите на нужную сумму (цена с Пэй / картой):"
+                } else {
+                    status = "Жду цену на странице… (дождитесь полной загрузки карточки)"
                 }
             }
         }
@@ -116,22 +141,41 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
             Text(
                 text = status,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
             )
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = WebViewClient()
-                        holder[0] = this
-                        loadUrl(startUrl)
+            if (!saved && attempts >= 6 && candidates.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 190.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp)
+                ) {
+                    candidates.forEach { c ->
+                        OutlinedButton(
+                            onClick = { savePrice(c.value) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("${c.value.toInt()} ₽ — …${c.context}…", maxLines = 1) }
                     }
-                },
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
+                }
+            }
+            val url = startUrl
+            if (url != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = WebViewClient()
+                            holder[0] = this
+                            loadUrl(url)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
         }
     }
 }
