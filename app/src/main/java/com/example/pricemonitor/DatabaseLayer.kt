@@ -32,7 +32,12 @@ data class UnifiedProduct(
     val lastAlertSignature: String? = null,
     // --- добавлено в версии БД 5 ---
     /** Диагностика цен Яндекс Маркета (кабинет / магазин). */
-    val ymRawDebug: String? = null
+    val ymRawDebug: String? = null,
+    // --- добавлено в версии БД 6 ---
+    /** Ссылка на карточку товара на market.yandex.ru (задаётся вручную, иначе строится по данным API). */
+    val ymPageUrl: String? = null,
+    val ymMarketSku: Long? = null,
+    val ymModelId: Long? = null
 )
 
 @Dao
@@ -68,7 +73,15 @@ private val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
-@Database(entities = [UnifiedProduct::class], version = 5, exportSchema = false)
+private val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE products ADD COLUMN ymPageUrl TEXT")
+        db.execSQL("ALTER TABLE products ADD COLUMN ymMarketSku INTEGER")
+        db.execSQL("ALTER TABLE products ADD COLUMN ymModelId INTEGER")
+    }
+}
+
+@Database(entities = [UnifiedProduct::class], version = 6, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
 
@@ -84,7 +97,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Миграции 3 -> 4 -> 5 сохраняют пороги уведомлений; полный сброс остаётся
                     // только для совсем старых версий схемы.
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

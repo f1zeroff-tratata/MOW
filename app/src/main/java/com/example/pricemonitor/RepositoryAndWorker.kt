@@ -325,11 +325,8 @@ class PriceRepository(private val context: Context) {
                     val sku = listed.marketSku ?: return@mapNotNull null
                     val threshold = existingMap[code]?.minBuyerPriceThreshold ?: 0.0
                     if (webViewOnlyForThresholds && threshold <= 0.0) return@mapNotNull null
-                    val url = if (listed.modelId != null) {
-                        "https://market.yandex.ru/product/${listed.modelId}?sku=$sku"
-                    } else {
-                        "https://market.yandex.ru/product/$sku?sku=$sku"
-                    }
+                    val url = existingMap[code]?.ymPageUrl?.takeIf { it.isNotBlank() }
+                        ?: YmWebViewFetcher.defaultUrl(listed.modelId, sku)
                     YmPageRef(code, url)
                 }
             } else emptyList()
@@ -386,14 +383,17 @@ class PriceRepository(private val context: Context) {
                             else -> "не запрашивалась"
                         }
                     )
-                    append("\nМаркет SKU: ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
+                    append("\nМаркет SKU (API): ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
+                    append("\nСтраница: ${old?.ymPageUrl?.takeIf { it.isNotBlank() } ?: YmWebViewFetcher.defaultUrl(listed.modelId, listed.marketSku)}")
                 }
 
                 mergedMap[code] = current.copy(
                     name = offer.name ?: current.name,
                     ymPrice = apiPrice,
                     ymBuyerPrice = buyer,
-                    ymRawDebug = debug
+                    ymRawDebug = debug,
+                    ymMarketSku = listed.marketSku,
+                    ymModelId = listed.modelId
                 )
             }
         }
@@ -499,7 +499,8 @@ class PriceRepository(private val context: Context) {
             if (f != null) {
                 p.copy(
                     minBuyerPriceThreshold = f.minBuyerPriceThreshold,
-                    lastAlertSignature = f.lastAlertSignature
+                    lastAlertSignature = f.lastAlertSignature,
+                    ymPageUrl = f.ymPageUrl
                 )
             } else p
         }
@@ -590,6 +591,24 @@ class PriceRepository(private val context: Context) {
     suspend fun saveThreshold(vendorCode: String, threshold: Double?) {
         dao.getProductByCode(vendorCode)?.let {
             dao.updateProduct(it.copy(minBuyerPriceThreshold = threshold))
+        }
+    }
+
+    suspend fun saveYmPageUrl(vendorCode: String, url: String?) {
+        dao.getProductByCode(vendorCode)?.let {
+            dao.updateProduct(it.copy(ymPageUrl = url?.trim()?.ifBlank { null }))
+        }
+    }
+
+    /** Цена с витрины Маркета, считанная вручную (экран «Считать цену с Маркета»). */
+    suspend fun saveYmStorefrontPrice(vendorCode: String, price: Double) {
+        dao.getProductByCode(vendorCode)?.let { p ->
+            dao.updateProduct(
+                p.copy(
+                    ymBuyerPrice = price,
+                    ymRawDebug = (p.ymRawDebug ?: "") + "\nВитрина считана вручную: ${price.toInt()} ₽"
+                )
+            )
         }
     }
 

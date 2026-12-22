@@ -37,6 +37,55 @@ data class YmWebViewResult(
  */
 object YmWebViewFetcher {
 
+    /** JS, читающий цену со страницы товара Маркета (используется и скрытой загрузкой, и экраном ручного считывания). */
+    val EXTRACT_JS: String = """
+                        (function() {
+                            try {
+                                var text = document.body ? document.body.innerText : '';
+                                var title = document.title || '';
+                                function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
+                                var price = null, src = '';
+
+                                // «3 897 ₽ [Пэй] 11 800 ₽ −67%»: актуальная и зачёркнутая цена рядом со скидкой
+                                var re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*[−\-–]\s*[0-9]+\s*%/i;
+                                var m = text.match(re);
+                                if (m) {
+                                    var a = toNum(m[1]), b = toNum(m[2]);
+                                    if (a > 0 && b > 0) { price = Math.min(a, b); src = 'price+old+pct'; }
+                                }
+                                if (!price) {
+                                    var any = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/);
+                                    if (any) {
+                                        var v = toNum(any[1]);
+                                        if (v > 50) { price = v; src = 'first'; }
+                                    }
+                                }
+
+                                var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
+                                var i0 = text.indexOf('₽');
+                                var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
+                                    .replace(/\s+/g, ' ');
+
+                                return JSON.stringify({ price: price || 0, title: title, src: src, blocked: blocked, snippet: snippet });
+                            } catch (e) {
+                                return JSON.stringify({ error: e.toString() });
+                            }
+                        })();
+    """.trimIndent()
+
+    /** Адрес карточки по данным API (запасной вариант, если ссылка не задана вручную). */
+    fun defaultUrl(modelId: Long?, sku: Long?): String = when {
+        modelId != null && sku != null -> "https://market.yandex.ru/product/$modelId?sku=$sku"
+        sku != null -> "https://market.yandex.ru/product/$sku?sku=$sku"
+        else -> "https://market.yandex.ru/"
+    }
+
+    /** Разбор результата evaluateJavascript (JSON-строка внутри JSON-строки). */
+    fun parseJsResult(raw: String?): JSONObject? = try {
+        val cleaned = (JSONTokener(raw ?: "").nextValue() as? String)?.trim() ?: ""
+        if (cleaned.startsWith("{")) JSONObject(cleaned) else null
+    } catch (_: Exception) { null }
+
     suspend fun fetchPricesBatch(
         context: Context,
         pages: List<YmPageRef>,
@@ -47,12 +96,19 @@ object YmWebViewFetcher {
         val results = mutableMapOf<String, YmWebViewResult>()
         val semaphore = Semaphore(1)
         var completed = 0
+        val captchaHit = java.util.concurrent.atomic.AtomicBoolean(false)
 
         pages.map { page ->
             async(Dispatchers.Default) {
                 semaphore.withPermit {
                     delay((500L..1200L).random())
-                    val res = fetchSingle(context, page)
+                    val res = if (captchaHit.get()) {
+                        YmWebViewResult(null, "Пропущено: Маркет уже показал капчу (кнопка «Считать цену с Маркета» в карточке товара)")
+                    } else {
+                        fetchSingle(context, page).also {
+                            if (it.debugStatus.startsWith("Маркет показал капчу")) captchaHit.set(true)
+                        }
+                    }
                     synchronized(results) {
                         results[page.offerId] = res
                         completed++
@@ -99,47 +155,13 @@ object YmWebViewFetcher {
                         cacheMode = WebSettings.LOAD_NO_CACHE
                     }
 
-                    val extractJs = """
-                        (function() {
-                            try {
-                                var text = document.body ? document.body.innerText : '';
-                                var title = document.title || '';
-                                function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
-                                var price = null, src = '';
-
-                                // «3 897 ₽ [Пэй] 11 800 ₽ −67%»: актуальная и зачёркнутая цена рядом со скидкой
-                                var re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*[−\-–]\s*[0-9]+\s*%/i;
-                                var m = text.match(re);
-                                if (m) {
-                                    var a = toNum(m[1]), b = toNum(m[2]);
-                                    if (a > 0 && b > 0) { price = Math.min(a, b); src = 'price+old+pct'; }
-                                }
-                                if (!price) {
-                                    var any = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/);
-                                    if (any) {
-                                        var v = toNum(any[1]);
-                                        if (v > 50) { price = v; src = 'first'; }
-                                    }
-                                }
-
-                                var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
-                                var i0 = text.indexOf('₽');
-                                var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
-                                    .replace(/\s+/g, ' ');
-
-                                return JSON.stringify({ price: price || 0, title: title, src: src, blocked: blocked, snippet: snippet });
-                            } catch (e) {
-                                return JSON.stringify({ error: e.toString() });
-                            }
-                        })();
-                    """.trimIndent()
 
                     var attempts = 0
                     val pollRunnable = object : Runnable {
                         override fun run() {
                             if (isFinished) return
                             attempts++
-                            webView.evaluateJavascript(extractJs) { raw ->
+                            webView.evaluateJavascript(EXTRACT_JS) { raw ->
                                 if (isFinished) return@evaluateJavascript
                                 try {
                                     val cleaned = try {

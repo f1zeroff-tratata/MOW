@@ -136,6 +136,10 @@ fun AppNavigation() {
         composable("list") { ProductListScreen(navController, repository) }
         composable("settings") { SettingsScreen(navController) }
         composable("sitecheck") { SiteCheckScreen(navController) }
+        composable("ymcapture/{vendorCode}") { backStackEntry ->
+            val code = backStackEntry.arguments?.getString("vendorCode") ?: ""
+            YmCaptureScreen(navController, repository, code)
+        }
         composable("detail/{vendorCode}") { backStackEntry ->
             val code = backStackEntry.arguments?.getString("vendorCode") ?: ""
             ProductDetailScreen(navController, repository, code)
@@ -508,6 +512,7 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
         mutableStateOf((product.ozonSellerPrice ?: product.ozonPrice)?.toInt()?.toString() ?: "")
     }
     var wbInput by remember(product.wbPrice) { mutableStateOf(product.wbPrice?.toInt()?.toString() ?: "") }
+    var ymUrlInput by remember(product.ymPageUrl) { mutableStateOf(product.ymPageUrl ?: "") }
     var thresholdInput by remember(product.minBuyerPriceThreshold) { mutableStateOf(product.minBuyerPriceThreshold?.toInt()?.toString() ?: "") }
 
     Scaffold(
@@ -558,6 +563,34 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                         .onSuccess { Toast.makeText(context, "Цена ЯМ обновлена", Toast.LENGTH_SHORT).show() }
                         .onFailure { Toast.makeText(context, "Ошибка ЯМ: ${it.friendlyMessage()}", Toast.LENGTH_LONG).show() }
                 }
+            }
+            OutlinedTextField(
+                value = ymUrlInput,
+                onValueChange = { ymUrlInput = it },
+                label = { Text("Ссылка на карточку Яндекс Маркета") },
+                supportingText = { Text("Необязательно. Откройте свой товар на market.yandex.ru и вставьте адрес страницы — цена витрины будет считываться именно с неё") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            repository.saveYmPageUrl(product.vendorCode, ymUrlInput)
+                            Toast.makeText(context, "Ссылка сохранена", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Сохранить ссылку") }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            repository.saveYmPageUrl(product.vendorCode, ymUrlInput)
+                            navController.navigate("ymcapture/${product.vendorCode}")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Считать цену с Маркета") }
             }
             if (product.ymRawDebug?.contains("(цена магазина)") == true) {
                 Text(
