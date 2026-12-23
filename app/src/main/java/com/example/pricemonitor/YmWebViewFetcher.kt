@@ -89,6 +89,11 @@ object YmWebViewFetcher {
             }
         }
 
+        // «Артикул Маркета 103573936316» и адрес страницы — чтобы убедиться, что открыта нужная карточка
+        var am = text.match(/Артикул\s+Маркета\s*[:\-]?\s*([0-9]{9,})/i);
+        var article = am ? am[1] : '';
+        var href = (typeof location !== 'undefined' && location.href) ? location.href : '';
+
         var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
         var i0 = text.indexOf('₽');
         var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
@@ -99,7 +104,7 @@ object YmWebViewFetcher {
             for (var k = 0; k < pre.length; k++) codes += pre.charCodeAt(k).toString(16) + ' ';
         }
 
-        return JSON.stringify({ price: price || 0, title: title, src: src, suspect: suspect, blocked: blocked, snippet: snippet, codes: codes, cands: cands });
+        return JSON.stringify({ price: price || 0, title: title, src: src, suspect: suspect, blocked: blocked, snippet: snippet, codes: codes, cands: cands, article: article, href: href });
     } catch (e) {
         return JSON.stringify({ error: e.toString() });
     }
@@ -111,6 +116,21 @@ object YmWebViewFetcher {
         modelId != null && sku != null -> "https://market.yandex.ru/product/$modelId?sku=$sku"
         sku != null -> "https://market.yandex.ru/product/$sku?sku=$sku"
         else -> "https://market.yandex.ru/"
+    }
+
+    /** Номер карточки («Артикул Маркета») из адреса: …/card/название/103573936316?do-waremd5=… */
+    fun extractCardId(url: String?): String? {
+        val path = url?.substringBefore('?')?.substringBefore('#') ?: return null
+        return Regex("/([0-9]{9,})(?=/|$)").findAll(path).lastOrNull()?.groupValues?.get(1)
+    }
+
+    /** Открыта ли на странице именно ожидаемая карточка (а не соседний вариант/другая карточка). */
+    fun isRightCard(expectedId: String?, json: JSONObject): Boolean {
+        if (expectedId == null) return true
+        val article = json.optString("article", "")
+        if (article.isNotEmpty()) return article == expectedId
+        val href = json.optString("href", "")
+        return href.isEmpty() || href.contains(expectedId)
     }
 
     /** Ссылка или «Артикул Маркета» (только цифры) -> адрес карточки. */
@@ -200,6 +220,9 @@ object YmWebViewFetcher {
 
 
                     var attempts = 0
+                    var lastSeen = 0.0
+                    var stable = 0
+                    val expectedId = extractCardId(page.url)
                     val pollRunnable = object : Runnable {
                         override fun run() {
                             if (isFinished) return
@@ -221,14 +244,29 @@ object YmWebViewFetcher {
                                             finish(YmWebViewResult(null, "Маркет показал капчу/проверку ($title). Настройки → «Пройти проверку на сайтах»"))
                                             return@evaluateJavascript
                                         }
-                                        if (price != null && (src == "price+old+pct" || src == "pay-label" || src == "by-pct")) {
-                                            finish(
-                                                YmWebViewResult(
-                                                    price,
-                                                    "Витрина: ${price.toInt()}₽ [$src]\nТекст: $snippet\nКоды символов перед ₽: ${json.optString("codes", "")}"
+                                        if (!isRightCard(expectedId, json)) {
+                                            stable = 0
+                                            if (attempts >= 10) {
+                                                finish(
+                                                    YmWebViewResult(
+                                                        null,
+                                                        "Открылась другая карточка (артикул на странице: ${json.optString("article", "—")}, ожидался $expectedId). Проверьте ссылку."
+                                                    )
                                                 )
-                                            )
-                                            return@evaluateJavascript
+                                                return@evaluateJavascript
+                                            }
+                                        } else if (price != null && (src == "price+old+pct" || src == "pay-label" || src == "by-pct")) {
+                                            // цена принимается, когда её значение не меняется в двух чтениях подряд
+                                            if (price == lastSeen) stable++ else { lastSeen = price; stable = 1 }
+                                            if (stable >= 2) {
+                                                finish(
+                                                    YmWebViewResult(
+                                                        price,
+                                                        "Витрина: ${price.toInt()}₽ [$src]\nКарточка: ${json.optString("article", "—")}\nТекст: $snippet\nКоды символов перед ₽: ${json.optString("codes", "")}"
+                                                    )
+                                                )
+                                                return@evaluateJavascript
+                                            }
                                         }
                                         if (attempts >= 20) {
                                             finish(YmWebViewResult(null, "Цена на странице не найдена ($title)\nТекст: $snippet"))

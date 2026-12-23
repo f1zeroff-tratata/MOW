@@ -620,7 +620,7 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                 value = ymUrlInput,
                 onValueChange = { ymUrlInput = it },
                 label = { Text("Ссылка на карточку или Артикул Маркета") },
-                supportingText = { Text("Вставьте адрес страницы товара на market.yandex.ru или только Артикул Маркета (например 103529473523). Цена витрины считывается именно с этой карточки") },
+                supportingText = { Text("У каждого размера свой Артикул Маркета (строка «Артикул Маркета» на странице товара), например 103573936316. Цена витрины считывается именно с этой карточки") },
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -635,9 +635,13 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                 ) { Text("Сохранить ссылку") }
                 Button(
                     onClick = {
-                        scope.launch {
-                            repository.saveYmPageUrl(product.vendorCode, ymUrlInput)
-                            navController.navigate("ymcapture/${product.vendorCode}")
+                        if (ymUrlInput.isBlank()) {
+                            Toast.makeText(context, "Сначала вставьте ссылку на карточку или её Артикул Маркета", Toast.LENGTH_LONG).show()
+                        } else {
+                            scope.launch {
+                                repository.saveYmPageUrl(product.vendorCode, ymUrlInput)
+                                navController.navigate("ymcapture/${product.vendorCode}")
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),

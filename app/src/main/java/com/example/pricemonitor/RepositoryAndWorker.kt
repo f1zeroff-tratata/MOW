@@ -346,7 +346,8 @@ class PriceRepository(private val context: Context) {
 
                 val old = existingMap[code]
                 // Цена витрины, считанная раньше, сохраняется; новая подгружается на втором этапе.
-                val cachedBuyer = if (old != null && old.ymBuyerPrice != null &&
+                // Без заданной карточки цену витрины не доверяем: её могли считать с общей страницы вариантов.
+                val cachedBuyer = if (old != null && !old.ymPageUrl.isNullOrBlank() && old.ymBuyerPrice != null &&
                     (old.ymStorefrontAt != null || old.ymBuyerPrice != old.ymPrice)
                 ) old.ymBuyerPrice else null
 
@@ -629,12 +630,9 @@ class PriceRepository(private val context: Context) {
         modify(vendorCode) { it.copy(minBuyerPriceThreshold = threshold) }
     }
 
-    /** Адрес для экрана ручного считывания: заданная ссылка, иначе запасной вариант по данным API. */
-    suspend fun getYmStartUrl(vendorCode: String): String {
-        val p = dao.getProductByCode(vendorCode)
-        return p?.ymPageUrl?.takeIf { it.isNotBlank() }
-            ?: YmWebViewFetcher.defaultUrl(p?.ymModelId, p?.ymMarketSku)
-    }
+    /** Заданная пользователем ссылка на карточку Маркета (адрес из API не используем — он общий для всех размеров). */
+    suspend fun getYmSavedUrl(vendorCode: String): String? =
+        dao.getProductByCode(vendorCode)?.ymPageUrl?.takeIf { it.isNotBlank() }
 
     suspend fun saveYmPageUrl(vendorCode: String, url: String?) {
         val normalized = YmWebViewFetcher.normalizePageInput(url)

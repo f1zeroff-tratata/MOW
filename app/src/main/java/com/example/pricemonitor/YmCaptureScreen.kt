@@ -43,9 +43,10 @@ import kotlinx.coroutines.launch
 private data class PriceCandidate(val value: Double, val context: String)
 
 /**
- * Открывает карточку товара на market.yandex.ru в видимом окне. Если Маркет просит пройти проверку —
- * её проходит пользователь; цена с витрины считывается автоматически и сохраняется в товар.
- * Если разметка страницы незнакома, показываются найденные на ней суммы — нужную можно выбрать вручную.
+ * Открывает карточку товара на market.yandex.ru (по ссылке / Артикулу Маркета, заданным для товара)
+ * в видимом окне. Если Маркет просит проверку — её проходит пользователь. Цена считывается только
+ * когда открыта именно нужная карточка и значение не меняется несколько чтений подряд.
+ * Если разметка страницы незнакома, показываются найденные суммы — нужную можно выбрать вручную.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,15 +55,23 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var urlLoaded by remember { mutableStateOf(false) }
     var startUrl by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Загружаю страницу Маркета…") }
     var saved by remember { mutableStateOf(false) }
     var attempts by remember { mutableStateOf(0) }
+    var lastPrice by remember { mutableStateOf(0.0) }
+    var stable by remember { mutableStateOf(0) }
     var candidates by remember { mutableStateOf<List<PriceCandidate>>(emptyList()) }
     val holder = remember { arrayOfNulls<WebView>(1) }
 
-    // Браузер создаётся только когда адрес известен (иначе открылась бы главная Маркета)
-    LaunchedEffect(vendorCode) { startUrl = repository.getYmStartUrl(vendorCode) }
+    // Адрес берём только заданный пользователем: ссылка из API ведёт на общую страницу вариантов
+    // (одинаковая цена для всех размеров) — по ней нельзя определить цену конкретного товара.
+    LaunchedEffect(vendorCode) {
+        startUrl = repository.getYmSavedUrl(vendorCode)
+        urlLoaded = true
+    }
+    val expectedId = YmWebViewFetcher.extractCardId(startUrl)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -105,15 +114,31 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
                         list.add(PriceCandidate(o.optDouble("v", 0.0), o.optString("ctx", "")))
                     }
                 }
-                candidates = list
 
                 if (json.optBoolean("blocked", false)) {
+                    candidates = emptyList()
+                    stable = 0
                     status = "Маркет просит проверку — пройдите её в окне ниже."
+                } else if (!YmWebViewFetcher.isRightCard(expectedId, json)) {
+                    candidates = emptyList()
+                    stable = 0
+                    status = "Открыта другая карточка (артикул на странице: ${json.optString("article", "—")}, нужен $expectedId). " +
+                        "Проверьте ссылку или Артикул Маркета товара."
                 } else if (price > 0 && (src == "price+old+pct" || src == "pay-label" || src == "by-pct")) {
-                    savePrice(price)
+                    candidates = list
+                    // сохраняем, когда значение держится несколько чтений подряд (страница дорисована)
+                    if (price == lastPrice) stable++ else { lastPrice = price; stable = 1 }
+                    if (stable >= 3) {
+                        savePrice(price)
+                    } else {
+                        status = "Считываю цену: ${price.toInt()} ₽ …"
+                    }
                 } else if (attempts >= 6 && list.isNotEmpty()) {
+                    candidates = list
+                    stable = 0
                     status = "Не удалось определить цену автоматически. Нажмите на нужную сумму (цена с Пэй / картой):"
                 } else {
+                    stable = 0
                     status = "Жду цену на странице… (дождитесь полной загрузки карточки)"
                 }
             }
@@ -138,12 +163,24 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            Text(
-                text = status,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-            if (!saved && attempts >= 6 && candidates.isNotEmpty()) {
+            val url = startUrl
+            if (urlLoaded && url == null) {
+                Text(
+                    text = "Для этого товара не задана карточка Маркета. Вернитесь назад и вставьте ссылку на карточку или её Артикул Маркета " +
+                        "(например 103573936316) — у каждого размера он свой.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                )
+            } else {
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+            if (!saved && attempts >= 6 && candidates.isNotEmpty() && stable < 3 &&
+                status.startsWith("Не удалось определить")
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -159,7 +196,6 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
                     }
                 }
             }
-            val url = startUrl
             if (url != null) {
                 AndroidView(
                     factory = { ctx ->
