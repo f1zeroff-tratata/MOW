@@ -16,13 +16,17 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Результат синхронизации: список товаров + ошибки по каждому маркетплейсу отдельно. */
 data class SyncResult(
     val products: List<UnifiedProduct>,
     val errors: List<String>,
     /** Сколько маркетплейсов реально вернули данные в этом запуске. */
-    val successfulSources: Int
+    val successfulSources: Int,
+    /** Сколько витрин пропущено, потому что цена считана недавно (кэш). */
+    val storefrontSkipped: Int = 0
 )
 
 private data class OzonFetched(val items: List<JsonObject>, val skuMap: Map<String, Long>)
@@ -68,6 +72,15 @@ class PriceRepository(private val context: Context) {
     private val prettyGson = GsonBuilder().setPrettyPrinting().create()
 
     val productsFlow = dao.getAllProductsFlow()
+
+    /** Запись из нескольких потоков (две витрины грузятся параллельно) — только по одной. */
+    private val writeMutex = Mutex()
+
+    private suspend fun modify(code: String, f: (UnifiedProduct) -> UnifiedProduct) {
+        writeMutex.withLock {
+            dao.getProductByCode(code)?.let { dao.updateProduct(f(it)) }
+        }
+    }
 
     /** Выполняет блок; при ошибке записывает её (с названием маркетплейса) и возвращает null. */
     private suspend fun <T> attempt(
@@ -191,7 +204,7 @@ class PriceRepository(private val context: Context) {
         return YmFetched(offers, store)
     }
 
-    private suspend fun fetchOzon(errors: MutableList<String>): OzonFetched {
+    private suspend fun fetchOzon(errors: MutableList<String>, knownSkuCodes: Set<String>): OzonFetched {
         val api = ApiFactory.createOzonApi(prefs.ozonClientId, prefs.ozonApiKey)
         val items = mutableListOf<JsonObject>()
         var cursor = ""
@@ -206,7 +219,8 @@ class PriceRepository(private val context: Context) {
         } while (cursor.isNotEmpty() && guard < 200)
 
         val skuMap = mutableMapOf<String, Long>()
-        val offerIds = items.mapNotNull { it.str("offer_id") }
+        // SKU у товара не меняется — запрашиваем только для новых
+        val offerIds = items.mapNotNull { it.str("offer_id") }.filter { it !in knownSkuCodes }
         for (chunk in offerIds.chunked(500)) {
             try {
                 val infoResp = withRateLimitRetry { api.getProductInfoList(OzonInfoListRequest(chunk)) }
@@ -278,6 +292,8 @@ class PriceRepository(private val context: Context) {
     suspend fun syncAllMarketplaces(
         useWebView: Boolean = false,
         webViewOnlyForThresholds: Boolean = false,
+        /** Не перезагружать витрину товара, если цена считана менее N мс назад (0 — всегда). */
+        storefrontTtlMs: Long = prefs.storefrontTtlMinutes * 60_000L,
         onProgress: (String) -> Unit = {}
     ): SyncResult = coroutineScope {
         val existingMap = dao.getAllProductsList().associateBy { it.vendorCode }
@@ -305,7 +321,7 @@ class PriceRepository(private val context: Context) {
             if (ymConfigured) attempt("Яндекс Маркет", errors) { fetchYm(errors) } else null
         }
         val ozonDeferred = async {
-            if (ozonConfigured) attempt("Ozon", errors) { fetchOzon(errors) } else null
+            if (ozonConfigured) attempt("Ozon", errors) { fetchOzon(errors, existingMap.filterValues { it.ozonSku != null }.keys) } else null
         }
         val wbDeferred = async {
             if (wbConfigured) attempt("Wildberries", errors) { fetchWbGoods() } else null
@@ -319,33 +335,6 @@ class PriceRepository(private val context: Context) {
         // ---- Яндекс Маркет ----
         // В скобках — цена по API (магазин, иначе кабинет); перед скобками — цена на витрине.
         ymData?.let { ym ->
-            val pages: List<YmPageRef> = if (useWebView) {
-                ym.offers.mapNotNull { listed ->
-                    val code = listed.offer.offerId
-                    val threshold = existingMap[code]?.minBuyerPriceThreshold ?: 0.0
-                    if (webViewOnlyForThresholds && threshold <= 0.0) return@mapNotNull null
-                    // Адрес из API ненадёжен (другие идентификаторы карточки) — берём только заданную вручную ссылку.
-                    val url = existingMap[code]?.ymPageUrl?.takeIf { it.isNotBlank() }
-                        ?: return@mapNotNull null
-                    YmPageRef(code, url)
-                }
-            } else emptyList()
-
-            val storefront: Map<String, YmWebViewResult> = if (pages.isNotEmpty()) {
-                try {
-                    YmWebViewFetcher.fetchPricesBatch(context, pages) { done, total ->
-                        onProgress("Витрина Маркета: $done из $total")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    errors.add("Яндекс Маркет (витрина): ${e.friendlyMessage()}")
-                    emptyMap()
-                }
-            } else {
-                emptyMap()
-            }
-
             ym.offers.forEach { listed ->
                 val offer = listed.offer
                 val code = offer.offerId
@@ -356,11 +345,10 @@ class PriceRepository(private val context: Context) {
                 val apiPrice = store?.price ?: cabinetPrice
 
                 val old = existingMap[code]
-                val sf = storefront[code]
-                // Прошлая цена «с витрины» (отличается от цены API) не затирается при сбое WebView.
-                val oldIsStorefront = old != null && old.ymBuyerPrice != null && old.ymBuyerPrice != old.ymPrice
-                val cachedBuyer = if (oldIsStorefront) old?.ymBuyerPrice else null
-                val buyer = sf?.price ?: cachedBuyer   // null — цена витрины неизвестна
+                // Цена витрины, считанная раньше, сохраняется; новая подгружается на втором этапе.
+                val cachedBuyer = if (old != null && old.ymBuyerPrice != null &&
+                    (old.ymStorefrontAt != null || old.ymBuyerPrice != old.ymPrice)
+                ) old.ymBuyerPrice else null
 
                 val debug = buildString {
                     append("Кабинет (basicPrice): ${fmtPrice(cabinetPrice)}")
@@ -374,17 +362,6 @@ class PriceRepository(private val context: Context) {
                     }
                     append("\nЦена API (в скобках): ${fmtPrice(apiPrice)} ")
                     append(if (store?.campaignPrice != null) "(цена магазина)" else "(базовая цена)")
-                    append("\nВитрина (перед скобками): ")
-                    append(
-                        when {
-                            sf != null && sf.price != null -> sf.debugStatus
-                            sf != null -> "не получена — ${sf.debugStatus}"
-                            cachedBuyer != null -> "кэш ${fmtPrice(cachedBuyer)}"
-                            old?.ymPageUrl.isNullOrBlank() ->
-                                "ссылка на карточку не задана — вставьте её (или Артикул Маркета) в карточке товара и нажмите «Считать цену с Маркета»"
-                            else -> "не запрашивалась"
-                        }
-                    )
                     append("\nМаркет SKU (API): ${listed.marketSku ?: "—"}, модель: ${listed.modelId ?: "—"}")
                     append("\nСтраница: ${old?.ymPageUrl?.takeIf { it.isNotBlank() } ?: "не задана"}")
                 }
@@ -392,7 +369,7 @@ class PriceRepository(private val context: Context) {
                 mergedMap[code] = current.copy(
                     name = offer.name ?: current.name,
                     ymPrice = apiPrice,
-                    ymBuyerPrice = buyer,
+                    ymBuyerPrice = cachedBuyer,
                     ymRawDebug = debug,
                     ymMarketSku = listed.marketSku,
                     ymModelId = listed.modelId
@@ -402,34 +379,8 @@ class PriceRepository(private val context: Context) {
 
         // ---- Ozon ----
         ozonData?.let { data ->
-            val rawItems = data.items
             val skuMap = data.skuMap
-
-            val skusToFetch: List<Long> = if (useWebView) {
-                rawItems.mapNotNull { rawObj ->
-                    val code = rawObj.str("offer_id") ?: return@mapNotNull null
-                    val sku = skuMap[code] ?: existingMap[code]?.ozonSku ?: return@mapNotNull null
-                    val threshold = existingMap[code]?.minBuyerPriceThreshold ?: 0.0
-                    if (webViewOnlyForThresholds && threshold <= 0.0) null else sku
-                }.distinct()
-            } else emptyList()
-
-            val webViewPrices: Map<Long, OzonWebViewResult> = if (skusToFetch.isNotEmpty()) {
-                try {
-                    OzonWebViewFetcher.fetchPricesBatch(context, skusToFetch) { done, total, sku ->
-                        onProgress("Витрина Ozon: $done из $total (SKU $sku)")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    errors.add("Ozon (витрина): ${e.friendlyMessage()}")
-                    emptyMap()
-                }
-            } else {
-                emptyMap()
-            }
-
-            rawItems.forEach { rawObj ->
+            data.items.forEach { rawObj ->
                 val code = rawObj.str("offer_id") ?: return@forEach
                 val productId = rawObj.lng("product_id")
                 val priceObj = rawObj.getAsJsonObject("price")
@@ -441,23 +392,17 @@ class PriceRepository(private val context: Context) {
 
                 val old = existingMap[code]
                 val sku = skuMap[code] ?: old?.ozonSku
-                val wvRes = if (sku != null) webViewPrices[sku] else null
 
-                // Прошлая цена «с картой» (отличается от цены API) не затирается при сбое WebView.
-                val oldIsStorefront = old != null && old.ozonBuyerPrice != null && old.ozonBuyerPrice != old.ozonPrice
-                val cachedBuyer = if (oldIsStorefront) old?.ozonBuyerPrice else null
-
-                // Перед скобками: цена с картой Ozon (если карточка не показывает карту — обычная цена)
-                val finalBuyerPrice = wvRes?.cardPrice ?: wvRes?.sitePrice ?: cachedBuyer   // null — цена витрины неизвестна
+                // Цена с картой Ozon, считанная раньше, сохраняется; новая подгружается на втором этапе.
+                val cachedBuyer = if (old != null && old.ozonBuyerPrice != null &&
+                    (old.ozonStorefrontAt != null || old.ozonBuyerPrice != old.ozonPrice)
+                ) old.ozonBuyerPrice else null
 
                 val apiLine = "API: price=${fmtPrice(priceObj?.dbl("price"))}, " +
                     "old_price=${fmtPrice(priceObj?.dbl("old_price"))}, " +
                     "marketing_price=${fmtPrice(priceObj?.dbl("marketing_price"))}, " +
                     "marketing_seller_price=${fmtPrice(priceObj?.dbl("marketing_seller_price"))} " +
                     "→ в скобках ${fmtPrice(apiPrice)}"
-                val statusLine = (wvRes?.debugStatus
-                    ?: if (sku != null) "SKU: $sku | витрина не запрашивалась" + (if (cachedBuyer != null) ", кэш ${fmtPrice(cachedBuyer)}" else "") else "SKU не найден") +
-                    "\n" + apiLine
 
                 val current = mergedMap[code] ?: UnifiedProduct(vendorCode = code, name = code)
                 mergedMap[code] = current.copy(
@@ -465,8 +410,8 @@ class PriceRepository(private val context: Context) {
                     ozonSku = sku,
                     ozonSellerPrice = editablePrice ?: apiPrice,
                     ozonPrice = apiPrice,
-                    ozonBuyerPrice = finalBuyerPrice,
-                    ozonRawDebug = statusLine + "\n\n" + prettyGson.toJson(rawObj)
+                    ozonBuyerPrice = cachedBuyer,
+                    ozonRawDebug = (if (sku != null) "SKU: $sku\n" else "SKU не найден\n") + apiLine + "\n\n" + prettyGson.toJson(rawObj)
                 )
             }
         }
@@ -507,8 +452,98 @@ class PriceRepository(private val context: Context) {
             } else p
         }
         dao.insertAll(finalList)
+
+        // ---- Этап 2: цены витрин (Ozon и Маркет параллельно), результат сохраняется по мере готовности ----
+        // Список в приложении уже показывает свежие цены API; витрины дозагружаются в фоне.
+        var skipped = 0
+        if (useWebView) {
+            val nowMs = System.currentTimeMillis()
+            fun isFresh(at: Long?) = storefrontTtlMs > 0 && at != null && nowMs - at < storefrontTtlMs
+
+            val ozonTargets = LinkedHashMap<Long, String>()   // sku -> артикул продавца
+            val ymTargets = mutableListOf<YmPageRef>()
+            for (p in finalList) {
+                if (webViewOnlyForThresholds && (p.minBuyerPriceThreshold ?: 0.0) <= 0.0) continue
+                if (ozonData != null && p.ozonSku != null) {
+                    if (isFresh(p.ozonStorefrontAt)) skipped++ else ozonTargets[p.ozonSku] = p.vendorCode
+                }
+                val url = p.ymPageUrl?.takeIf { it.isNotBlank() }
+                if (ymData != null && url != null) {
+                    if (isFresh(p.ymStorefrontAt)) skipped++ else ymTargets.add(YmPageRef(p.vendorCode, url))
+                }
+            }
+
+            var ozProg = ""
+            var ymProg = ""
+            fun report() = onProgress(listOf(ozProg, ymProg).filter { it.isNotEmpty() }.joinToString("  |  "))
+            report()
+
+            val ozonJob = async {
+                if (ozonTargets.isEmpty()) return@async
+                try {
+                    OzonWebViewFetcher.fetchPricesBatch(
+                        context,
+                        ozonTargets.keys.toList(),
+                        onProgress = { done, total, _ ->
+                            ozProg = "Витрина Ozon: $done из $total"
+                            report()
+                        },
+                        onResult = { sku, res ->
+                            val code = ozonTargets[sku]
+                            val price = res.cardPrice ?: res.sitePrice
+                            if (code != null) {
+                                modify(code) { p ->
+                                    p.copy(
+                                        ozonBuyerPrice = price ?: p.ozonBuyerPrice,
+                                        ozonStorefrontAt = if (price != null) System.currentTimeMillis() else p.ozonStorefrontAt,
+                                        ozonStoreNote = res.debugStatus
+                                    )
+                                }
+                            }
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errors.add("Ozon (витрина): ${e.friendlyMessage()}")
+                }
+                ozProg = ""
+            }
+
+            val ymJob = async {
+                if (ymTargets.isEmpty()) return@async
+                try {
+                    YmWebViewFetcher.fetchPricesBatch(
+                        context,
+                        ymTargets,
+                        onProgress = { done, total ->
+                            ymProg = "Витрина Маркета: $done из $total"
+                            report()
+                        },
+                        onResult = { offerId, res ->
+                            modify(offerId) { p ->
+                                p.copy(
+                                    ymBuyerPrice = res.price ?: p.ymBuyerPrice,
+                                    ymStorefrontAt = if (res.price != null) System.currentTimeMillis() else p.ymStorefrontAt,
+                                    ymStoreNote = res.debugStatus
+                                )
+                            }
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errors.add("Яндекс Маркет (витрина): ${e.friendlyMessage()}")
+                }
+                ymProg = ""
+            }
+
+            ozonJob.await()
+            ymJob.await()
+        }
+
         onProgress("")
-        SyncResult(finalList, errors.toList(), successfulSources)
+        SyncResult(dao.getAllProductsList(), errors.toList(), successfulSources, skipped)
     }
 
     // ---------------- ИЗМЕНЕНИЕ ЦЕН ----------------
@@ -591,9 +626,7 @@ class PriceRepository(private val context: Context) {
     }
 
     suspend fun saveThreshold(vendorCode: String, threshold: Double?) {
-        dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(minBuyerPriceThreshold = threshold))
-        }
+        modify(vendorCode) { it.copy(minBuyerPriceThreshold = threshold) }
     }
 
     /** Адрес для экрана ручного считывания: заданная ссылка, иначе запасной вариант по данным API. */
@@ -604,27 +637,46 @@ class PriceRepository(private val context: Context) {
     }
 
     suspend fun saveYmPageUrl(vendorCode: String, url: String?) {
-        dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(ymPageUrl = YmWebViewFetcher.normalizePageInput(url)))
-        }
+        val normalized = YmWebViewFetcher.normalizePageInput(url)
+        modify(vendorCode) { it.copy(ymPageUrl = normalized) }
     }
 
     /** Цена с витрины Маркета, считанная вручную (экран «Считать цену с Маркета»). */
     suspend fun saveYmStorefrontPrice(vendorCode: String, price: Double) {
-        dao.getProductByCode(vendorCode)?.let { p ->
-            dao.updateProduct(
-                p.copy(
-                    ymBuyerPrice = price,
-                    ymRawDebug = (p.ymRawDebug ?: "") + "\nВитрина считана вручную: ${price.toInt()} ₽"
-                )
+        modify(vendorCode) {
+            it.copy(
+                ymBuyerPrice = price,
+                ymStorefrontAt = System.currentTimeMillis(),
+                ymStoreNote = "Считано вручную: ${price.toInt()} ₽"
             )
         }
     }
 
     suspend fun setAlertSignature(vendorCode: String, signature: String?) {
-        dao.getProductByCode(vendorCode)?.let {
-            dao.updateProduct(it.copy(lastAlertSignature = signature))
+        modify(vendorCode) { it.copy(lastAlertSignature = signature) }
+    }
+
+    /** Следующее обновление заново загрузит все витрины (игнорируя «свежесть»). */
+    suspend fun resetStorefrontCache() {
+        dao.resetStorefrontTimestamps()
+    }
+
+    /** Массовая привязка: строки «артикул;Артикул Маркета или ссылка». Возвращает (привязано, пропущено). */
+    suspend fun importYmLinks(text: String): Pair<Int, Int> {
+        var ok = 0
+        var skipped = 0
+        text.lines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isEmpty()) return@forEach
+            val parts = line.split(";", "\t", ",", " ").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size < 2) { skipped++; return@forEach }
+            val code = parts[0]
+            val target = parts[1]
+            if (dao.getProductByCode(code) == null) { skipped++; return@forEach }
+            saveYmPageUrl(code, target)
+            ok++
         }
+        return ok to skipped
     }
 }
 
@@ -661,7 +713,8 @@ class PriceCheckWorker(context: Context, params: WorkerParameters) : CoroutineWo
             // Ozon-витрина в фоне — только по желанию и только для товаров с порогом.
             val result = repo.syncAllMarketplaces(
                 useWebView = prefs.bgOzonWebViewEnabled,
-                webViewOnlyForThresholds = true
+                webViewOnlyForThresholds = true,
+                storefrontTtlMs = 0L
             )
 
             // Ни один маркетплейс не ответил — данные устарели, пробуем позже.

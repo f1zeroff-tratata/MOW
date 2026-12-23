@@ -109,7 +109,7 @@ fun YmCaptureScreen(navController: NavController, repository: PriceRepository, v
 
                 if (json.optBoolean("blocked", false)) {
                     status = "Маркет просит проверку — пройдите её в окне ниже."
-                } else if (price > 0 && (src == "price+old+pct" || src == "pay-label")) {
+                } else if (price > 0 && (src == "price+old+pct" || src == "pay-label" || src == "by-pct")) {
                     savePrice(price)
                 } else if (attempts >= 6 && list.isNotEmpty()) {
                     status = "Не удалось определить цену автоматически. Нажмите на нужную сумму (цена с Пэй / картой):"

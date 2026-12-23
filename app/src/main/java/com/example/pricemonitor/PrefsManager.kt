@@ -39,4 +39,9 @@ class PrefsManager(context: Context) {
     var ymCampaignId: String
         get() = prefs.getString("ym_campaign_id", "") ?: ""
         set(value) = prefs.edit().putString("ym_campaign_id", value.trim()).apply()
+
+    /** Не перезагружать цену витрины чаще, чем раз в N минут (0 — всегда). */
+    var storefrontTtlMinutes: Int
+        get() = prefs.getInt("storefront_ttl_min", 30)
+        set(value) = prefs.edit().putInt("storefront_ttl_min", value.coerceIn(0, 24 * 60)).apply()
 }

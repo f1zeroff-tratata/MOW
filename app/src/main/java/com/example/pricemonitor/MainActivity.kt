@@ -184,7 +184,9 @@ fun ProductListScreen(navController: NavController, repository: PriceRepository)
                                 }
                                 if (syncResult.successfulSources > 0) playSyncSuccessSound()
                                 if (syncResult.errors.isEmpty()) {
-                                    Toast.makeText(context, "Цены и витрина Ozon обновлены", Toast.LENGTH_SHORT).show()
+                                    val skippedInfo = if (syncResult.storefrontSkipped > 0)
+                                        "\nВитрин пропущено (считаны недавно): ${syncResult.storefrontSkipped}" else ""
+                                    Toast.makeText(context, "Цены обновлены$skippedInfo", Toast.LENGTH_SHORT).show()
                                 } else {
                                     val prefix = if (syncResult.successfulSources > 0) "Обновлено частично:\n" else "Не удалось обновить:\n"
                                     Toast.makeText(context, prefix + syncResult.errors.joinToString("\n"), Toast.LENGTH_LONG).show()
@@ -355,6 +357,10 @@ fun MarketplacePriceRow(
 fun SettingsScreen(navController: NavController) {
     val context = LocalContext.current
     val prefs = remember { PrefsManager(context) }
+    val settingsScope = rememberCoroutineScope()
+    val settingsRepo = remember { PriceRepository(context) }
+    var ttlText by remember { mutableStateOf(prefs.storefrontTtlMinutes.toString()) }
+    var importText by remember { mutableStateOf("") }
 
     var ymBiz by remember { mutableStateOf(prefs.ymBusinessId) }
     var ymKey by remember { mutableStateOf(prefs.ymApiKey) }
@@ -455,6 +461,52 @@ fun SettingsScreen(navController: NavController) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Divider()
+
+            Text("Скорость обновления", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            OutlinedTextField(
+                value = ttlText,
+                onValueChange = { v ->
+                    ttlText = v.filter { it.isDigit() }.take(4)
+                    prefs.storefrontTtlMinutes = ttlText.toIntOrNull() ?: 0
+                },
+                label = { Text("Не перезагружать витрину чаще, чем раз в N минут") },
+                supportingText = { Text("API обновляются всегда за секунды. Цены витрин (Ozon, Маркет) считываются медленно, поэтому недавно считанные пропускаются. 0 — всегда обновлять все.") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    settingsScope.launch {
+                        settingsRepo.resetStorefrontCache()
+                        Toast.makeText(context, "Кэш витрин сброшен: следующее обновление загрузит все цены заново", Toast.LENGTH_LONG).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сбросить кэш витрин") }
+
+            Divider()
+
+            Text("Привязка карточек Маркета", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            OutlinedTextField(
+                value = importText,
+                onValueChange = { importText = it },
+                label = { Text("Артикул;Артикул Маркета (по строке на товар)") },
+                supportingText = { Text("Например: 00762274;103529473523. Можно вместо артикула Маркета вставить ссылку на карточку.") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    settingsScope.launch {
+                        val (ok, skipped) = settingsRepo.importYmLinks(importText)
+                        Toast.makeText(context, "Привязано: $ok, пропущено: $skipped", Toast.LENGTH_LONG).show()
+                        if (ok > 0) importText = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Загрузить соответствия") }
 
             Divider()
 
@@ -638,7 +690,8 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                 }
             }
 
-            val ymDebugData = product.ymRawDebug
+            val ymDebugData = (product.ymRawDebug ?: "") +
+                (product.ymStoreNote?.let { "\nВитрина (перед скобками): $it" } ?: "")
             if (!ymDebugData.isNullOrEmpty()) {
                 Divider()
                 Text(
@@ -662,7 +715,7 @@ fun ProductDetailScreen(navController: NavController, repository: PriceRepositor
                 }
             }
 
-            val debugData = product.ozonRawDebug
+            val debugData = (product.ozonStoreNote?.let { "Витрина: $it\n" } ?: "") + (product.ozonRawDebug ?: "")
             if (!debugData.isNullOrEmpty()) {
                 Divider()
                 Text(

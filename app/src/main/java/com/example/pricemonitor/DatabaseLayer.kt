@@ -37,7 +37,14 @@ data class UnifiedProduct(
     /** Ссылка на карточку товара на market.yandex.ru (задаётся вручную, иначе строится по данным API). */
     val ymPageUrl: String? = null,
     val ymMarketSku: Long? = null,
-    val ymModelId: Long? = null
+    val ymModelId: Long? = null,
+    // --- добавлено в версии БД 7 ---
+    /** Когда цена витрины Ozon / Маркета последний раз успешно считана (мс); null — не считывалась. */
+    val ozonStorefrontAt: Long? = null,
+    val ymStorefrontAt: Long? = null,
+    /** Статус последней загрузки витрины (показывается в диагностике). */
+    val ozonStoreNote: String? = null,
+    val ymStoreNote: String? = null
 )
 
 @Dao
@@ -56,6 +63,9 @@ interface ProductDao {
 
     @Update
     suspend fun updateProduct(product: UnifiedProduct)
+
+    @Query("UPDATE products SET ozonStorefrontAt = NULL, ymStorefrontAt = NULL")
+    suspend fun resetStorefrontTimestamps()
 }
 
 private val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -81,7 +91,16 @@ private val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
-@Database(entities = [UnifiedProduct::class], version = 6, exportSchema = false)
+private val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE products ADD COLUMN ozonStorefrontAt INTEGER")
+        db.execSQL("ALTER TABLE products ADD COLUMN ymStorefrontAt INTEGER")
+        db.execSQL("ALTER TABLE products ADD COLUMN ozonStoreNote TEXT")
+        db.execSQL("ALTER TABLE products ADD COLUMN ymStoreNote TEXT")
+    }
+}
+
+@Database(entities = [UnifiedProduct::class], version = 7, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
 
@@ -97,7 +116,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Миграции 3 -> 4 -> 5 сохраняют пороги уведомлений; полный сброс остаётся
                     // только для совсем старых версий схемы.
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -33,7 +35,9 @@ object OzonWebViewFetcher {
     suspend fun fetchPricesBatch(
         context: Context,
         skuList: List<Long>,
-        onProgress: ((current: Int, total: Int, sku: Long) -> Unit)? = null
+        onProgress: ((current: Int, total: Int, sku: Long) -> Unit)? = null,
+        /** Вызывается сразу по готовности каждой страницы — результат можно сохранять по мере поступления. */
+        onResult: (suspend (sku: Long, result: OzonWebViewResult) -> Unit)? = null
     ): Map<Long, OzonWebViewResult> = coroutineScope {
         if (skuList.isEmpty()) return@coroutineScope emptyMap()
 
@@ -45,38 +49,45 @@ object OzonWebViewFetcher {
             async(Dispatchers.Default) {
                 semaphore.withPermit {
                     // небольшая случайная пауза: частые одновременные загрузки провоцируют антибот
-                    delay((300L..900L).random())
+                    delay((150L..500L).random())
                     val res = fetchSingleSku(context, sku)
                     synchronized(results) {
                         results[sku] = res
                         completed++
                         onProgress?.invoke(completed, skuList.size, sku)
                     }
+                    if (res.sitePrice != null || res.cardPrice != null) onResult?.invoke(sku, res)
                 }
             }
         }
         jobs.awaitAll()
 
-        // Докачка при сбое (retry в 2 потока)
+        // Докачка один раз — только для «пустых» страниц. Если Ozon не пускает (антибот), повтор бессмыслен.
         val failedSkus = skuList.filter { sku ->
             val r = results[sku]
-            r == null || (r.sitePrice == null && r.cardPrice == null)
+            r != null && r.sitePrice == null && r.cardPrice == null && !r.debugStatus.contains("не пускает")
         }
         if (failedSkus.isNotEmpty()) {
             val retrySemaphore = Semaphore(1)
             failedSkus.map { sku ->
                 async(Dispatchers.Default) {
                     retrySemaphore.withPermit {
-                        delay((800L..1600L).random())
+                        delay((500L..1000L).random())
                         val retryRes = fetchSingleSku(context, sku)
                         if (retryRes.sitePrice != null || retryRes.cardPrice != null) {
-                            synchronized(results) {
-                                results[sku] = retryRes
-                            }
+                            synchronized(results) { results[sku] = retryRes }
                         }
+                        onResult?.invoke(sku, retryRes)
                     }
                 }
             }.awaitAll()
+        }
+        // Результаты неудачных страниц тоже передаём (чтобы записать причину в диагностику)
+        for (sku in skuList) {
+            val r = results[sku]
+            if (r != null && r.sitePrice == null && r.cardPrice == null && r.debugStatus.contains("не пускает")) {
+                onResult?.invoke(sku, r)
+            }
         }
 
         results
@@ -85,7 +96,7 @@ object OzonWebViewFetcher {
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchSingleSku(context: Context, sku: Long): OzonWebViewResult =
         withContext(Dispatchers.Main) {
-            val result = withTimeoutOrNull(14000L) {
+            val result = withTimeoutOrNull(11000L) {
                 suspendCancellableCoroutine<OzonWebViewResult> { cont ->
                     val webView = WebView(context.applicationContext)
                     val handler = Handler(Looper.getMainLooper())
@@ -258,6 +269,21 @@ object OzonWebViewFetcher {
                     }
 
                     webView.webViewClient = object : WebViewClient() {
+                        // Картинки, шрифты и видео для чтения цены не нужны — не грузим (страница открывается быстрее).
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            val path = uri.path?.lowercase() ?: ""
+                            val host = uri.host?.lowercase() ?: ""
+                            val heavy = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".ico",
+                                ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".m3u8").any { path.endsWith(it) }
+                            val tracker = host.endsWith("mc.yandex.ru") || host.endsWith("google-analytics.com") ||
+                                host.endsWith("googletagmanager.com") || host.endsWith("top-fwz1.mail.ru")
+                            if (heavy || tracker) {
+                                return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                            }
+                            return null
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             handler.postDelayed(pollRunnable, 400L)

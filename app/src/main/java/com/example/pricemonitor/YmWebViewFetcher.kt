@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -44,30 +46,10 @@ object YmWebViewFetcher {
         var text = document.body ? document.body.innerText : '';
         var title = document.title || '';
         function toNum(t) { return parseFloat((t || '').replace(/[^0-9]/g, '')); }
-        var price = null, src = '';
+        var price = null, src = '', suspect = 0;
 
-        // «4 111 ₽ [Пэй] 11 800 ₽ −65%»: актуальная и зачёркнутая цена рядом со скидкой
-        var re = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*[−\-–]\s*[0-9]+\s*%/i;
-        var m = text.match(re);
-        if (m) {
-            var a = toNum(m[1]), b = toNum(m[2]);
-            if (a > 0 && b > 0) { price = Math.min(a, b); src = 'price+old+pct'; }
-        }
-        // «4 111 ₽ Пэй» — цена непосредственно перед подписью Пэй
-        if (!price) {
-            var pm = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽\s*(?:[•·\-–—]\s*)?(?:с\s+)?(?:Пэй|Pay)/i);
-            if (pm) { var pv = toNum(pm[1]); if (pv > 0) { price = pv; src = 'pay-label'; } }
-        }
-        if (!price) {
-            var any = text.match(/([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/);
-            if (any) {
-                var v = toNum(any[1]);
-                if (v > 50) { price = v; src = 'first'; }
-            }
-        }
-
-        // все суммы на странице — чтобы пользователь мог выбрать нужную вручную
-        var cands = [], seen = {}, cre = /([0-9]{1,3}(?:[\u00A0\u2009\u202F ][0-9]{3})+|[0-9]+)\s*₽/g, cm;
+        // все суммы на странице (нужны и для проверки, и для ручного выбора)
+        var cands = [], seen = {}, cre = /([0-9]{1,3}(?:[\s\u2000-\u206F\u00AD\uFEFF][0-9]{3})+|[0-9]+)[\s\u2000-\u206F\u00AD\uFEFF]*₽/g, cm;
         while ((cm = cre.exec(text)) !== null && cands.length < 8) {
             var cv = toNum(cm[1]);
             if (cv >= 50 && !seen[cv]) {
@@ -76,12 +58,48 @@ object YmWebViewFetcher {
             }
         }
 
+        // «4 111 ₽ [Пэй] 11 800 ₽ −65%»: актуальная и зачёркнутая цена рядом со скидкой
+        var re = /([0-9]{1,3}(?:[\s\u2000-\u206F\u00AD\uFEFF][0-9]{3})+|[0-9]+)[\s\u2000-\u206F\u00AD\uFEFF]*₽\s*(?:(?:Пэй|Pay|Плюс)\s*)?([0-9]{1,3}(?:[\s\u2000-\u206F\u00AD\uFEFF][0-9]{3})+|[0-9]+)[\s\u2000-\u206F\u00AD\uFEFF]*₽\s*[−\-–]\s*([0-9]+)\s*%/i;
+        var m = text.match(re);
+        if (m) {
+            var a = toNum(m[1]), b = toNum(m[2]), pct = parseFloat(m[3]);
+            var p = Math.min(a, b), o = Math.max(a, b);
+            var expected = o * (1 - pct / 100);
+            var tol = o * 0.012 + 2;   // процент скидки округлён до целого
+            if (p > 0 && Math.abs(p - expected) <= tol) {
+                price = p; src = 'price+old+pct';
+            } else {
+                // число «обрезалось» (потерялись цифры) — ищем среди сумм ту, что сходится со скидкой
+                suspect = p;
+                for (var ci = 0; ci < cands.length; ci++) {
+                    if (Math.abs(cands[ci].v - expected) <= tol) { price = cands[ci].v; src = 'by-pct'; break; }
+                }
+            }
+        }
+        // «4 111 ₽ Пэй» — цена непосредственно перед подписью Пэй
+        if (!price && !suspect) {
+            var pm = text.match(/([0-9]{1,3}(?:[\s\u2000-\u206F\u00AD\uFEFF][0-9]{3})+|[0-9]+)[\s\u2000-\u206F\u00AD\uFEFF]*₽\s*(?:[•·\-–—]\s*)?(?:с\s+)?(?:Пэй|Pay)/i);
+            if (pm) { var pv = toNum(pm[1]); if (pv > 0) { price = pv; src = 'pay-label'; } }
+        }
+        if (!price && !suspect) {
+            var any = text.match(/([0-9]{1,3}(?:[\s\u2000-\u206F\u00AD\uFEFF][0-9]{3})+|[0-9]+)[\s\u2000-\u206F\u00AD\uFEFF]*₽/);
+            if (any) {
+                var v = toNum(any[1]);
+                if (v > 50) { price = v; src = 'first'; }
+            }
+        }
+
         var blocked = /не\s+робот|captcha|подтвердите,?\s+что\s+запросы/i.test(text + ' ' + title);
         var i0 = text.indexOf('₽');
         var snippet = (i0 >= 0 ? text.substring(Math.max(0, i0 - 60), i0 + 200) : text.substring(0, 160))
             .replace(/\s+/g, ' ');
+        var codes = '';
+        if (i0 >= 0) {
+            var pre = text.substring(Math.max(0, i0 - 8), i0);
+            for (var k = 0; k < pre.length; k++) codes += pre.charCodeAt(k).toString(16) + ' ';
+        }
 
-        return JSON.stringify({ price: price || 0, title: title, src: src, blocked: blocked, snippet: snippet, cands: cands });
+        return JSON.stringify({ price: price || 0, title: title, src: src, suspect: suspect, blocked: blocked, snippet: snippet, codes: codes, cands: cands });
     } catch (e) {
         return JSON.stringify({ error: e.toString() });
     }
@@ -111,7 +129,9 @@ object YmWebViewFetcher {
     suspend fun fetchPricesBatch(
         context: Context,
         pages: List<YmPageRef>,
-        onProgress: ((current: Int, total: Int) -> Unit)? = null
+        onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        /** Вызывается сразу по готовности каждой страницы. */
+        onResult: (suspend (offerId: String, result: YmWebViewResult) -> Unit)? = null
     ): Map<String, YmWebViewResult> = coroutineScope {
         if (pages.isEmpty()) return@coroutineScope emptyMap()
 
@@ -136,6 +156,7 @@ object YmWebViewFetcher {
                         completed++
                         onProgress?.invoke(completed, pages.size)
                     }
+                    onResult?.invoke(page.offerId, res)
                 }
             }
         }.awaitAll()
@@ -146,7 +167,7 @@ object YmWebViewFetcher {
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchSingle(context: Context, page: YmPageRef): YmWebViewResult =
         withContext(Dispatchers.Main) {
-            val result = withTimeoutOrNull(16000L) {
+            val result = withTimeoutOrNull(13000L) {
                 suspendCancellableCoroutine<YmWebViewResult> { cont ->
                     val webView = WebView(context.applicationContext)
                     val handler = Handler(Looper.getMainLooper())
@@ -200,11 +221,11 @@ object YmWebViewFetcher {
                                             finish(YmWebViewResult(null, "Маркет показал капчу/проверку ($title). Настройки → «Пройти проверку на сайтах»"))
                                             return@evaluateJavascript
                                         }
-                                        if (price != null && (src == "price+old+pct" || src == "pay-label")) {
+                                        if (price != null && (src == "price+old+pct" || src == "pay-label" || src == "by-pct")) {
                                             finish(
                                                 YmWebViewResult(
                                                     price,
-                                                    "Витрина: ${price.toInt()}₽ [$src]\nТекст: $snippet"
+                                                    "Витрина: ${price.toInt()}₽ [$src]\nТекст: $snippet\nКоды символов перед ₽: ${json.optString("codes", "")}"
                                                 )
                                             )
                                             return@evaluateJavascript
@@ -225,6 +246,21 @@ object YmWebViewFetcher {
                     }
 
                     webView.webViewClient = object : WebViewClient() {
+                        // Картинки, шрифты и видео для чтения цены не нужны — не грузим (страница открывается быстрее).
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            val path = uri.path?.lowercase() ?: ""
+                            val host = uri.host?.lowercase() ?: ""
+                            val heavy = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".ico",
+                                ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".m3u8").any { path.endsWith(it) }
+                            val tracker = host.endsWith("mc.yandex.ru") || host.endsWith("google-analytics.com") ||
+                                host.endsWith("googletagmanager.com") || host.endsWith("top-fwz1.mail.ru")
+                            if (heavy || tracker) {
+                                return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                            }
+                            return null
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             handler.postDelayed(pollRunnable, 600L)
