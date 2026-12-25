@@ -654,6 +654,13 @@ class PriceRepository(private val context: Context) {
         modify(vendorCode) { it.copy(lastAlertSignature = signature) }
     }
 
+    suspend fun getAllProductsSnapshot(): List<UnifiedProduct> = dao.getAllProductsList()
+
+    /** Сохраняет найденные ссылки на карточки Маркета (артикул продавца -> адрес). */
+    suspend fun applyYmLinks(links: Map<String, String>) {
+        links.forEach { (code, url) -> modify(code) { it.copy(ymPageUrl = url) } }
+    }
+
     /** Следующее обновление заново загрузит все витрины (игнорируя «свежесть»). */
     suspend fun resetStorefrontCache() {
         dao.resetStorefrontTimestamps()

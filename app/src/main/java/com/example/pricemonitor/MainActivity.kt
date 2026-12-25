@@ -136,6 +136,7 @@ fun AppNavigation() {
         composable("list") { ProductListScreen(navController, repository) }
         composable("settings") { SettingsScreen(navController) }
         composable("sitecheck") { SiteCheckScreen(navController) }
+        composable("ymautolink") { YmAutoLinkScreen(navController, repository) }
         composable("ymcapture/{vendorCode}") { backStackEntry ->
             val code = backStackEntry.arguments?.getString("vendorCode") ?: ""
             YmCaptureScreen(navController, repository, code)
@@ -489,6 +490,16 @@ fun SettingsScreen(navController: NavController) {
             Divider()
 
             Text("Привязка карточек Маркета", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+            Button(
+                onClick = { navController.navigate("ymautolink") },
+                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Найти карточки Маркета автоматически") }
+            Text(
+                text = "Приложение само найдёт карточки ваших товаров на странице магазина по названиям. Вручную можно задать только то, что не нашлось.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedTextField(
                 value = importText,
                 onValueChange = { importText = it },
